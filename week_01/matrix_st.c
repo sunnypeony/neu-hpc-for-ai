@@ -41,7 +41,10 @@ typedef struct {
     Matrix *B; // Pointer to matrix B
     Matrix *C; // Pointer to result matrix C
     size_t row_start; //includes row_start
-    size_t row_end; //excludes row_end
+    size_t row_end; //excludes row_ends
+    size_t col_start; //includes col_start
+    size_t col_end; //excludes col_end
+
     int thread_id;
 } ThreadArg;
 
@@ -130,6 +133,7 @@ Matrix* create_matrix(size_t rows, size_t cols, __uint8_t init_random) {
 }
 
 void free_matrix(Matrix *m) {
+    if(m == NULL) return;
     for (int i = 0; i < m->rows; i++) {
         if (m->data[i] != NULL) {
             free(m->data[i]);
@@ -186,6 +190,8 @@ void* matmul(void *arg) {
     Matrix *C = t_arg->C;
     size_t row_start = t_arg->row_start;
     size_t row_end = t_arg->row_end;
+    size_t col_start = t_arg->col_start;
+    size_t col_end = t_arg->col_end;
 
     if (A->cols != B->rows) {
         fprintf(stderr, "Matrix dimensions do not match for multiplication\n");
@@ -195,7 +201,7 @@ void* matmul(void *arg) {
     // printf("Thread %d: Processing rows %d to %d\n", t_arg->thread_id, row_start, row_end - 1);
     
     for (size_t i = row_start; i < row_end; i++) {
-        for (size_t j = 0; j < B->cols; j++) {
+        for (size_t j = col_start; j < col_end; j++) {
             C->data[i][j] = 0.0;
             for (size_t k = 0; k < A->cols; k++) {
                 C->data[i][j] += A->data[i][k] * B->data[k][j];
@@ -230,21 +236,31 @@ Matrix* multiply_multi(Matrix *A, Matrix *B, int num_threads) {
         exit(EXIT_FAILURE);
     }
     int err = 0;
-    size_t rows_per_thread = A->rows / num_threads + (A->rows % num_threads != 0); // Ensure all rows are covered
-    for(int t = 0; t < num_threads; t++) {
-        t_arg[t].A = A;
-        t_arg[t].B = B;
-        t_arg[t].C = C;
-        t_arg[t].row_start = t * rows_per_thread;
-        t_arg[t].row_end = (t + 1) * rows_per_thread;
-        if (t_arg[t].row_end > A->rows) {
-            t_arg[t].row_end = A->rows;
-        }
-        t_arg[t].thread_id = t;
-        err= pthread_create(&threads[t], NULL, matmul, &t_arg[t]);
-        if(err != 0) {
-            fprintf(stderr, "Thread %d created with error: %d\n", t, err);
-            exit(err);
+    size_t tile_rows = sqrt(num_threads);
+    while (tile_rows > 0 && num_threads % tile_rows != 0) {
+        tile_rows--;
+    }
+    size_t tile_cols = num_threads / tile_rows;
+
+    size_t rows_per_tile = A->rows / tile_rows; // Ensure all rows are covered
+    size_t col_per_tile = B->cols / tile_cols; // Ensure all columns are covered
+    for(int i = 0; i < tile_rows; i++) {
+        for(int j = 0; j < tile_cols; j++) {
+            int t = i * tile_cols + j;
+            if(t >= num_threads) break;
+            t_arg[t].A = A;
+            t_arg[t].B = B;
+            t_arg[t].C = C;
+            t_arg[t].row_start = i * rows_per_tile;
+            t_arg[t].row_end = (i == tile_rows - 1) ? A->rows : (i + 1) * rows_per_tile;
+            t_arg[t].col_start = j * col_per_tile;
+            t_arg[t].col_end = (j == tile_cols - 1) ? B->cols : (j + 1) * col_per_tile;
+            t_arg[t].thread_id = t;
+            err= pthread_create(&threads[t], NULL, matmul, &t_arg[t]);
+            if(err != 0) {
+                fprintf(stderr, "Thread %d created with error: %d\n", t, err);
+                exit(err);
+            }
         }
     }
 
@@ -326,7 +342,7 @@ void performance_unit_test(__uint8_t test_id, Matrix *A, Matrix *B) {
         1, single_time, 1.0, 1.0);
 
     // ---------- multi-thread tests ----------
-    __uint8_t num_threads[] = {2,4,16,32,64,128}; // Number of threads for multi-threaded multiplication
+    __uint8_t num_threads[] = {2,4,8,16,32,64,128}; // Number of threads for multi-threaded multiplication
     for(int t = 0; t < sizeof(num_threads)/sizeof(num_threads[0]); t++) {
         int threads = num_threads[t];
         double elapsed_time = 0.0;
