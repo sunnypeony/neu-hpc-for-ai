@@ -41,7 +41,10 @@ typedef struct {
     Matrix *B; // Pointer to matrix B
     Matrix *C; // Pointer to result matrix C
     size_t row_start; //includes row_start
-    size_t row_end; //excludes row_end
+    size_t row_end; //excludes row_ends
+    size_t col_start; //includes col_start
+    size_t col_end; //excludes col_end
+
     int thread_id;
 } ThreadArg;
 
@@ -186,6 +189,8 @@ void* matmul(void *arg) {
     Matrix *C = t_arg->C;
     size_t row_start = t_arg->row_start;
     size_t row_end = t_arg->row_end;
+    size_t col_start = t_arg->col_start;
+    size_t col_end = t_arg->col_end;
 
     if (A->cols != B->rows) {
         fprintf(stderr, "Matrix dimensions do not match for multiplication\n");
@@ -195,7 +200,7 @@ void* matmul(void *arg) {
     // printf("Thread %d: Processing rows %d to %d\n", t_arg->thread_id, row_start, row_end - 1);
     
     for (size_t i = row_start; i < row_end; i++) {
-        for (size_t j = 0; j < B->cols; j++) {
+        for (size_t j = col_start; j < col_end; j++) {
             C->data[i][j] = 0.0;
             for (size_t k = 0; k < A->cols; k++) {
                 C->data[i][j] += A->data[i][k] * B->data[k][j];
@@ -231,14 +236,20 @@ Matrix* multiply_multi(Matrix *A, Matrix *B, int num_threads) {
     }
     int err = 0;
     size_t rows_per_thread = A->rows / num_threads + (A->rows % num_threads != 0); // Ensure all rows are covered
+    size_t col_per_thread = B->cols / num_threads + (B->cols % num_threads != 0); // Ensure all columns are covered
     for(int t = 0; t < num_threads; t++) {
         t_arg[t].A = A;
         t_arg[t].B = B;
         t_arg[t].C = C;
         t_arg[t].row_start = t * rows_per_thread;
         t_arg[t].row_end = (t + 1) * rows_per_thread;
+        t_arg[t].col_start = t * col_per_thread;
+        t_arg[t].col_end = (t + 1) * col_per_thread;
         if (t_arg[t].row_end > A->rows) {
             t_arg[t].row_end = A->rows;
+        }
+        if (t_arg[t].col_end > B->cols) {
+            t_arg[t].col_end = B->cols;
         }
         t_arg[t].thread_id = t;
         err= pthread_create(&threads[t], NULL, matmul, &t_arg[t]);
