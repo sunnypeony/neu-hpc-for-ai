@@ -1,0 +1,41 @@
+name: C/C++ CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-and-run:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        week:
+          - week_01
+
+    defaults:
+      run:
+        working-directory: ${{matrix.week}}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show GCC version
+        run: gcc --version
+
+      - name: Build
+        run: make
+
+      - name: Run and verify results
+        run: |
+          ./output | tee result.txt
+          if grep -q "Results match: No" result.txt; then
+            echo "Error: Matrix results do not match"
+            exit 1
+          fi
+
+      - name: Clean
+        run: make clean
