@@ -236,6 +236,7 @@ Matrix* multiply_multi(Matrix *A, Matrix *B, int num_threads) {
         exit(EXIT_FAILURE);
     }
     int err = 0;
+
     size_t tile_rows = sqrt(num_threads);
     while (tile_rows > 0 && num_threads % tile_rows != 0) {
         tile_rows--;
