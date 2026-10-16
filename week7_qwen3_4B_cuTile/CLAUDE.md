@@ -1,30 +1,71 @@
 # 项目规则
 
 ## 目标
-用 CUDA Tile C++ 实现 Qwen3 的批量推理引擎（HPC 课程作业）。
+用 CUDA Tile C++ 实现 Qwen3 的批量推理引擎（HPC 课程作业），从零开始搭建。
 参考实现：HF transformers 的 modeling_qwen3.py。
 
+## 仓库与目录范围
+- 本仓库包含多个课程作业。本作业的所有内容都在 `week7_qwen3_4B_cuTile/` 文件夹中
+- 只在 `week7_qwen3_4B_cuTile/` 内新增或修改文件，不得改动其他作业的文件夹和仓库根目录的文件
+- 所有命令（生成测试、编译、Modal 运行）都以 `week7_qwen3_4B_cuTile/` 为工作目录
+- Modal 脚本只挂载 `week7_qwen3_4B_cuTile/` 文件夹，不挂载整个仓库
+
+## CUDA Tile C++ 参考资料（重要）
+- CUDA Tile C++ 是 CUDA 13.3 才加入的新 API，你的训练数据里很可能没有准确的知识
+- 写任何 CUDA Tile 代码前，先阅读 `docs/cutile/` 中的官方文档和课程示例
+- API 用法以 `docs/cutile/` 和本项目中已经编译通过的 .cu 文件为准
+- 不确定某个 API 是否存在或怎么用时，不要猜：先查文档；查不到就在交接报告中列出问题
+- 编译失败时，把完整报错写进交接报告，不要为了编译通过而改用非 CUDA Tile 的写法
+
+## 工具链
+- 编译和运行都在 Modal 的 GPU 上进行（本地没有 GPU）
+- Modal 镜像、CUDA 版本、GPU 型号、编译命令以阶段 2 第一步（vector add 冒烟测试）验证通过的配置为准，记录在本节下方
+- （冒烟测试通过后由你补充：镜像、CUDA 版本、GPU 型号、nvcc 编译命令）
+
 ## 工作流（每个模块都按这个流程）
-1. generate_<module>_test.py：随机权重跑 HF 模块，按现有 schema 写入 SQLite
+1. generate_<module>_test.py：随机权重跑 HF 模块，按 schema 写入 SQLite
 2. qwen3_<module>.cu：CUDA Tile C++ 实现，编译成共享库
 3. run_<module>.py：调用共享库，和数据库中的期望输出比对
 4. modal_<module>.py：在 Modal GPU 上编译并运行测试
-以 Qwen3MLP 的四个文件为结构模板，尽量复用代码。
+- schema 和 SQLAlchemy 模型由阶段 1 产出，所有模块共用，不为单个模块另建表
+- Qwen3MLP 是第一个实现的模块；之后的模块以 MLP 的四个文件为结构模板，尽量复用代码
 
 ## 硬性要求
-- 所有计算在 CUDA Tile kernel 中完成，不得调用 torch/cuBLAS 做模型计算
+- 所有模型计算在 CUDA Tile kernel 中完成，不得调用 torch/cuBLAS 做模型计算
 - attention 必须是单个融合 kernel（flash attention，online softmax）
 - 所有模块支持 batch（batch 维度 + padding mask）
+- 单模块测试用随机权重；端到端测试先用 Qwen/Qwen3-0.6B 真实权重，最后用 Qwen/Qwen3-4B
 - 生成参考数据时 HF 使用 attn_implementation="eager"
-- CUDA Tile API 以 docs/cutile/ 和现有 .cu 文件为准，不确定的 API 不要猜
 
 ## 代码风格
 - 简短、直白、可读；一行一个赋值；不加多余的防御性检查
-- 不加调试、实验追踪等额外基础设施
+- 这是用我们自己生成的数据的受控流程，信任数据格式，不做冗余校验
+- 不加调试、来源追踪、实验追踪等额外基础设施，也不为假想的未来需求做抽象
 
 ## Git
-- 每个阶段一个新分支，命名 stage-<N>-<name>
-- 通过 PR 提交，不得直接推送到默认分支
+- 本作业的主分支是 `week7_qwen3_4B_cuTile`（不是仓库默认分支）
+- 每个阶段从最新的 `week7_qwen3_4B_cuTile` 拉出新分支，命名 `week7-stage-<N>-<name>`
+  （例如 `week7-stage-2-mlp`）
+- PR 的目标分支（base）必须是 `week7_qwen3_4B_cuTile`，不得指向仓库默认分支
+- 不得直接推送到 `week7_qwen3_4B_cuTile` 或仓库默认分支
+- 不提交大文件：模型权重、生成的 .db 数据库、编译产物（.so）都加入 .gitignore
 
-## 每个阶段结束时，按以下格式输出交接报告
-（见下方模板）
+## 进度记录
+- 每个阶段结束时更新 `week7_qwen3_4B_cuTile/PROGRESS.md`：
+  阶段状态（未开始 / 进行中 / 已提 PR / 已 merge）和重要决定
+
+## 交接报告
+每个阶段结束时，由你（Claude Code）按以下格式填写并输出交接报告。
+所有字段都要填；某项不适用就写"无"。
+
+```markdown
+## 交接报告：阶段 N - <名称>
+- 分支 / PR：（分支名、PR 链接、PR 的 base 分支）
+- 新增/修改的文件：（每个文件一句话说明）
+- 运行方式：（具体命令）
+- 测试结果：通过 X / 共 Y；最大绝对误差；使用的容差
+- 测试覆盖：batch size、序列长度、dtype 等覆盖了哪些情况
+- 与指令的偏差：（没按指令做的地方及原因）
+- 不确定的地方 / 需要人工判断的问题：
+- 已知局限：
+```
