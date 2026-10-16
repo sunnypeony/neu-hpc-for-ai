@@ -1,11 +1,15 @@
 # CUDA Tile C++ 速查表
 
-## 出处记号
-- **[S:xxx]**：`docs/cutile/nvidia-samples/xxx.cu`，NVIDIA 官方示例，能编译运行的写法（最可信）
-- **[H:行号]**：`cuda_tile.h`，CUDA 13.4.92 的 `include/crt/cuda_tile.h`（获取方式见 README.md）。API 签名可信，但示例里没用过的写法**未经编译验证**
-- **[R:xxx]**：NVIDIA/cuda-samples 中 `cpp/9_CUDA_Tile/xxx/README.md` 或 `CMakeLists.txt`
-- **[D:xxx]**：NVIDIA 在线文档。本环境无法访问 docs.nvidia.com，只经搜索引擎摘要确认，**未读全文**
-- ⚠ 表示只来自头文件或文档，示例中没有出现，第一次使用时需要在 Modal 上验证
+## 出处记号（按可信度排序）
+- **[E✓:xxx]**：课程示例，并且 notebook 里有编译运行输出（A10 GPU、CUDA 13.4.59、驱动 580.95.05、`-arch=sm_80`）
+  - `add`、`flash_attention`、`bid`：`examples/hpc-for-ai-week-4-cuda-tile.ipynb` 中的同名 .cu
+  - `attention`：`examples/attention.cpp`，与 notebook 中有输出的 flash_attention 是同一个 kernel（见第 10 节）
+- **[S:xxx]**：`nvidia-samples/xxx.cu`，NVIDIA 官方示例
+- **[E:xxx]**：课程 notebook 中的代码，但没有编译输出（`tensor_span`、`partition_view`、`load_masked`、`full`、`iota`、`reshape`、`select`、`permute`、`mma` 等单元）
+- **[H:行号]**：`cuda_tile.h`（CUDA 13.4.92，`include/crt/cuda_tile.h`）。签名可信，但写法没有编译验证
+- **[R:xxx]**：NVIDIA/cuda-samples `cpp/9_CUDA_Tile/xxx` 的 README / CMakeLists
+- **[D:xxx]**：NVIDIA 在线文档，只看到了搜索摘要
+- **⚠**：只有 [H] 或 [D] 支持，示例中没有出现，第一次使用时要在 Modal 上验证
 
 ---
 
@@ -13,189 +17,211 @@
 
 | 项目 | 要求 | 出处 |
 |---|---|---|
-| CUDA Toolkit | **13.3 或更高**（13.3 是首个包含 CUDA Tile C++ 的版本；当前 PyPI 上最新为 13.4.92） | [R:*/README.md "Prerequisites"]、[D:Programming Guide 2.4]、[D:general_principles] |
-| 驱动 | **R580 或更高** | [R:tileVectorAdd/README.md] |
-| GPU 架构 | **最低 sm_80**（Ampere）。低于 sm_80 的目标不生成 tile 代码 | [D:general_principles]；示例 CMake 用 `SAMPLE_DISALLOW_ARCHS 75` 排除 sm_75 [R:*/CMakeLists.txt] |
-| C++ 标准 | **C++20**（host 和 device 都要；GCC ≥ 11） | [H:52-54]、[R:tileVectorAdd/CMakeLists.txt]、[D:general_principles] |
-| nvcc 开关 | `--enable-tile` | [R:*/CMakeLists.txt]、[D:general_principles] |
+| CUDA Toolkit | **13.3 或更高**（课程实测用 13.4.59） | [R:*/README.md] [D:Programming Guide 2.4] [E✓:nb cell 1] |
+| 驱动 | **R580 或更高**（课程实测 580.95.05） | [R:tileVectorAdd/README.md] [E✓:nb cell 1] |
+| GPU 架构 | **最低 sm_80**。课程在 A10（sm_86）上用 `-arch=sm_80` 编译并运行成功 | [D:general_principles] [R:*/CMakeLists.txt] [E✓:add] |
+| C++ 标准 | **C++20**（GCC ≥ 11） | [H:52-54] [R:tileVectorAdd/CMakeLists.txt] |
+| nvcc 开关 | `--enable-tile` | [R] [D] [E✓] |
 | 特殊限制 | `__nv_bfloat16` 的 `atomic_add` 需要 sm_90+ | [H:3779-3784] |
 
-- 文档给出的编译命令：`nvcc --enable-tile -std=c++20 -arch sm_80 main.cu` [D:general_principles]
-- **陷阱**：不写 `-arch` 时 nvcc 默认目标是 sm_75，不生成 tile 代码，**编译能通过，但 kernel 启动在运行时失败** [D:general_principles]。务必显式写 `-arch`（A100 用 `sm_80`，H100 用 `sm_90`）。
-- **陷阱**：GCC 在 -O1 及以上自动开启 `_FORTIFY_SOURCE`，会让 tile kernel 里的 `printf` 无法编译。需要加 `-Xcompiler=-U_FORTIFY_SOURCE -Xcompiler=-D_FORTIFY_SOURCE=0` [R:9_CUDA_Tile/CMakeLists.txt]
-- 编译成共享库：`nvcc --enable-tile -std=c++20 -arch sm_90 -shared -Xcompiler -fPIC qwen3_mlp.cu -o libmlp.so`。⚠ `-shared -fPIC` 是普通 nvcc 用法，没有找到 tile 相关的文档或示例
-- 选 Modal GPU 的参考：A100 = sm_80，L40S = sm_89，H100 = sm_90，B200 = sm_100。⚠ 这是通用常识，不是来自 tile 文档
+- **课程实测的编译命令：`nvcc --enable-tile -std=c++20 -arch=sm_80 add.cu -o add`** [E✓:add] [E✓:flash_attention]
+- **陷阱**：不写 `-arch` 时 nvcc 默认目标是 sm_75，不生成 tile 代码，编译能通过，但 kernel 在运行时启动失败 [D:general_principles]
+- **陷阱**：T4 是 sm_75，不能运行 tile kernel。课程另一个 notebook（`cuda-matrix-multiplication-...ipynb`）用的 T4 + CUDA 12.8 环境只适合 SIMT，**不能用于本作业**
+- **陷阱**：GCC 在 -O1 及以上会开启 `_FORTIFY_SOURCE`，导致 tile kernel 里的 `printf` 无法编译。需要加 `-Xcompiler=-U_FORTIFY_SOURCE -Xcompiler=-D_FORTIFY_SOURCE=0` [R:9_CUDA_Tile/CMakeLists.txt]
+- Modal 镜像：需要 CUDA **devel** 镜像（`nvidia/cuda:*devel*`），因为只挂 GPU 不会提供 nvcc [E:cuda-matrix-multiplication notebook cell 1]。本作业需要 13.3 以上的 devel 镜像
+- 编译成共享库：`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC x.cu -o libx.so`。⚠ `-shared -fPIC` 是普通 nvcc 用法，没有 tile 相关的资料
+- 选 Modal GPU 的参考：A10G = sm_86（课程用过的同代卡），A100 = sm_80，L40S = sm_89，H100 = sm_90。⚠ 这是通用常识
 
 ---
 
 ## 2. kernel 定义
 
 ```cpp
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
 #include "cuda_tile.h"
-#include "cuda_fp16.h"            // 使用 __half 时需要；bf16 用 cuda_bf16.h（⚠ 示例里没有用到 bf16）
+#include <cfloat>                 // FLT_MAX
 
 namespace ct = cuda::tiles;
+using namespace ct::literals;     // 引入 16_ic 这类编译期整型字面量
 
-__tile_global__ void vectorAdd(__half* __restrict__ a, __half* __restrict__ b,
-                               __half* __restrict__ c, std::size_t n) {
-  using namespace ct::literals;   // 引入 16_ic 这类编译期整型字面量
-  a = ct::assume_aligned(a, 16_ic);
-  ...
+template<int Br, int Bc, int D>
+__tile_global__ void kernel(const __half* __restrict__ q, ..., __half* __restrict__ o, int n, float scale) {
+    q = ct::assume_aligned(q, 16_ic);
+    ...
 }
 ```
+（以上来自 [E✓:attention]）
 
-- 用 `__tile_global__` 代替 `__global__` [S:helloTile] [S:tileVectorAdd] [D:Programming Guide 2.4]
-- 一个 tile kernel 实例负责**一整个 block**，不存在 threadIdx，由编译器把 tile 运算映射到线程上 [D:Programming Guide 2.4]
-- kernel 可以是模板，把形状写成编译期参数（NTTP），编译器能折叠常量 [S:tileLayerNorm] [S:tileBmm] [S:tileRope]
-- `extern "C" __tile_global__ void f(...)` 可以使用 [tileMatmulAutotuner/matmul.cu，未复制进本目录]
-- kernel 前可以加优化提示：`[[ using cutile : hint(0, occupancy=1), hint(0, num_cta_in_cga=2) ]]` [S:tileBmm]；也可写成 `[[cutile::hint(0, occupancy = OCCUPANCY)]]` [S:tileSpMV]
-- 指针参数建议加 `__restrict__`，再用 `ct::assume_aligned` 声明对齐。两种写法：`assume_aligned(p, 16_ic)` [S:tileVectorAdd] 或 `assume_aligned<16>(p)` [S:tileLayerNorm]。返回值必须使用；如果假设不成立，行为未定义 [S:tileMatmul 注释] [H:1960-1962]
-- 维度可整除的假设：`auto M = ct::assume_divisible(_M, 16_ic);` [S:tileMatmul]
-- block 索引：`ct::bid()` 返回 `uint3`，可写 `ct::bid().x` 或 `auto [x, y, z] = ct::bid();`。grid 大小：`ct::num_blocks().x` [S:tileTranspose] [S:tileBmm] [H:1993-2001]
-- kernel 内可以 `printf`，可以直接解引用标量指针（`*x = 200;`），可以读写普通全局内存 [S:helloTile]
-- tile kernel 和普通 SIMT kernel 可以在同一个 .cu 文件里，通过全局内存交换数据 [S:helloTile]
+- 用 `__tile_global__` 代替 `__global__`。CUDA 对 launch grid 中的**每个 block 执行一次**该函数，不提供线程概念 [E:nb cell 7] [S:helloTile] [D:Programming Guide 2.4]
+- 可以做成模板 kernel，形状作为编译期参数 [E✓:attention] [S:tileLayerNorm]
+- `__restrict__` 承诺指针之间不重叠，编译器可以更激进地优化 [E:nb cell 7] [S:tileVectorAdd]
+- 对齐假设：`p = ct::assume_aligned(p, 16_ic);` [E✓:attention]，也可写成 `assume_aligned<16>(p)` [S:tileLayerNorm]。必须使用返回值；假设不成立时行为未定义 [S:tileMatmul 注释]
+- 整除假设：`auto M = ct::assume_divisible(_M, 16_ic);` [S:tileMatmul]
+- 索引：
+  - `ct::bid()` 对应 blockIdx，`ct::num_blocks()` 对应 gridDim，支持 `.x/.y/.z` [E✓:bid]
+  - 也可以 `auto [x, y, z] = ct::bid();` [S:tileTranspose]
+  - 在 int 上下文中使用时写 `int qb = static_cast<int>(ct::bid().x);` [E✓:attention]
+- kernel 内可以直接按标量读写全局内存：`c[i] = ct::add(a[i], b[i]);` [E✓:add]。也可以用 `printf` [S:helloTile]
+- 可选的优化提示：`[[ using cutile : hint(0, occupancy=1), hint(0, num_cta_in_cga=2) ]]` [S:tileBmm]
 
 ---
 
 ## 3. tensor_span 与 partition_view
 
 ```cpp
-// 运行时形状、行优先
-ct::tensor_span a_span{a, ct::extents{n, m}};                          // [S:tileTranspose]
-auto view_a = ct::partition_view{a_span, ct::shape<CHUNK_N, CHUNK_M>{}};
-auto view_v = ct::partition_view{v_span, ct::shape{1024_ic}};          // 用字面量写形状 [S:tileVectorAdd]
-
-// 编译期形状
-using ExtND = ct::extents<uint32_t, N, D>;                             // [S:tileLayerNorm]
-auto pX = ct::partition_view(ct::tensor_span{X, ExtND{}}, ct::shape<BLOCK_N, BLOCK_D>{});
-
-// 显式写 layout mapping
-auto a_layout = ct::layout_right_mapping{ct::extents{Q, M, K}};        // [S:tileBmm]
-auto pA = ct::partition_view{ct::tensor_span{a_ptr, a_layout}, ct::shape<BQ, BM, BK>{}};
+auto q_view = ct::partition_view{ct::tensor_span{q, ct::extents{n, D}}, ct::shape<Br, D>{}};   // [E✓:attention]
+ct::tensor_span y{&x[0], ct::extents{2, 4_ic}};              // 第 1 维运行时，第 2 维编译期   [E:tensor_span]
+ct::partition_view p{x_tensor, ct::shape(2_ic, 2_ic)};       // 也可写 ct::shape<2,2>{}       [E:partition_view]
+auto t = p.load(1, 2);                                       // 取第 (1,2) 块                 [E:partition_view]
+using ExtND = ct::extents<uint32_t, N, D>;                   // 全编译期 extents             [S:tileLayerNorm]
+auto a_layout = ct::layout_right_mapping{ct::extents{Q, M, K}};                                 // [S:tileBmm]
 ```
 
-- `tensor_span` 表示“指针 + 各维长度 + 布局”。默认布局是行优先（`layout_right`，最后一维连续）[H:3701]。另有 `layout_left` 和带任意步长的 `layout_strided` [H:3314, H:3361-3415] ⚠ 示例中未使用
-- `partition_view` 把 span 均匀切成固定大小的 tile 网格。tile 形状的 rank 必须等于 span 的 rank [H:3797-3799] [D:partition_view]
-- **load/store 的参数是 tile 网格坐标（第几块），不是元素偏移。** 例如 `view.load(1, 2)` 取第 (1,2) 块 [S:tileVectorAdd] [D:partition_view 示例]
-- **tile 每一维必须是 2 的幂**；每维以及总元素数都 ≤ 2^24 [H:944-961]。形状不是 2 的幂时（如 hidden=2560），要取更大的 2 的幂 tile 配合 masked 加载，或按能整除的 2 的幂分块（2560 = 20 × 128）
-- 用 `const T*` 构造的 span 只能读，不能 store [H:3793]
-- 不需要维度时可用大小为 1 的维度，再 `reshape` 掉。例如 RoPE 用 `ct::shape<1, BLOCK_QH, 1, BLOCK_HD>` 取 4 维张量的一个切片 [S:tileRope]
-- 其他视图（⚠ 示例中未使用）：
-  - `ct::strided_view{span, shape, strides[, offsets]}`：自定义块步长 [H:4297]
-  - `ct::gather_scatter_view<Span, Shape, Dim>`：第 Dim 维用整型 tile 作为索引 [H:4901]
+- `tensor_span` 是多维数组的视图，默认行优先 [E:nb cell 14] [H:3701]
+- extents 可以混合运行时值（`n`）和编译期常量（`4_ic`、模板参数 `D`），编译期维度让编译器能做特化 [E:nb cell 14] [E✓:attention]
+- `partition_view` 把 span 切成固定形状的块，rank 必须和 span 相同 [H:3797-3799]
+- **load/store 的参数是块坐标，不是元素偏移** [E:partition_view 图示] [S:tileVectorAdd]
+- **tile 每一维必须是 2 的幂**，每维以及总元素数都 ≤ 2^24 [H:944-961]。span 的 extents 不受这个限制（attention 中的 `n` 可以是任意值）[E✓:attention]
+- 另有 `layout_left`、`layout_strided`、`strided_view`、`gather_scatter_view`，都是 ⚠ [H:3314, 3361, 4297, 4901]
 
 ---
 
-## 4. tile 的加载与存储（含越界处理）
+## 4. 加载与存储（含越界处理）
 
-### 4.1 通过 partition_view（常用）
 ```cpp
-auto t = view.load(i, j);          // 不做越界检查：前提是整块都在范围内      [S:tileMatmul matmul]
-auto t = view.load_masked(i, j);   // 越界元素填 0，不访存                    [S:tileVectorAdd] [S:tileMatmul matmul_naive]
-view.store(t, i, j);               // 前提是整块都在范围内                    [S:tileMatmul]
-view.store_masked(t, i, j);        // 越界元素被丢弃                          [S:tileVectorAdd] [S:tileTranspose]
+auto q_tile = q_view.load_masked(qb, 0);                     // 越界元素填 0               [E✓:attention]
+o_view.store_masked(ct::element_cast<__half>(acc / l), qb, 0);   // 越界元素丢弃          [E✓:attention]
+auto r = p.load_masked(ct::view_padding_nan_t{}, 0, 2);      // 越界元素填 NaN             [E:load_masked]
+auto t = view.load(i, j);  view.store(t, i, j);              // 整块必须在范围内           [S:tileMatmul]
 ```
-- 什么时候用不带 mask 的版本：只有在保证整除时（例如 host 端先检查 `M % TILE_M == 0`）才用 `load`/`store`，编译器会据此省掉边界处理 [S:tileMatmul 注释]。拿不准就用 `_masked`
-- `load_masked` 的默认 padding 为 0 [S:tileMatmul 注释 “default zero padding”] [H:3730-3731]
-- 其他 padding ⚠（只在头文件中出现）：`ct::view_padding::{zero, negative_zero, positive_inf, negative_inf, nan}`；非 zero 只能用于浮点 tile [H:3703-3770]。两种写法：
+
+- `load_masked` 默认填 0 [S:tileMatmul 注释] [H:3730]。其他填充值 `view_padding_{zero,negative_zero,positive_inf,negative_inf,nan}_t{}` 作为第一个参数传入 [E:load_masked] [H:3734-3739]，只能用于浮点 tile [H:3770]
+- 只有在 host 保证整除时才用不带 mask 的 `load`/`store` [S:tileMatmul]
+- 访存提示：`[[ using cutile : hint(0, latency=4) ]]` 写在赋值语句前 [S:tileLayerNorm]
+- 指针 tile 方式（gather/scatter）[S:tileSpMV]：
   ```cpp
-  auto s = view.load_masked<ct::view_padding::negative_inf>(i, j);      // [H:3867 模板参数版本]
-  auto s = view.load_masked(ct::view_padding_negative_inf_t{}, i, j);   // [H:3879, H:3737]
+  auto lane = ct::iota<ct::tile<int, ct::shape<ROWS>>>();
+  auto v    = ct::load_masked(ptr + base + lane, valid_mask, 0);
+  ct::store_masked(out + idx_tile, value_tile, valid_mask);
   ```
-  在 attention 中，越界的 key 位置可以用 −inf 填充，这样 softmax 后为 0
-- 访存提示：语句前加 `[[ using cutile : hint(0, latency=4) ]]` [S:tileLayerNorm]，或 `[[ cutile::hint(0, latency=5) ]]` [S:tileMatmul]；`hint(0, allow_tma=false)` [S:tileLayerNorm]
-- tile 变量可以先声明后赋值，以便在赋值语句上挂提示：`TileT x; [[...]] x = view.load(...);` [S:tileMatmul] [S:tileLayerNorm]
-
-### 4.2 通过指针 tile（gather/scatter，适合不规则访问）
-```cpp
-auto lane  = ct::iota<ct::tile<int, ct::shape<ROWS>>>();             // 0..ROWS-1        [S:tileSpMV]
-auto valid = (row_base + lane) < num_rows;                           // bool tile
-auto v     = ct::load_masked(ptr + row_base + lane, valid, 0);       // 指针 + 整型 tile = 指针 tile；mask 为 false 处取 0
-ct::store_masked(out + idx_tile, value_tile, valid);                 // [S:tileSpMV]
-```
-- 签名：`load(ptrs)`、`load_masked(ptrs, mask[, padding])`、`store(ptrs, v)`、`store_masked(ptrs, v, mask)` [H:2706-2774]
-- 实现 padding mask 时（如 batch 中长短不一的序列），可以先构造 bool tile 再配合 `select` 使用（见第 5 节）
 
 ---
 
-## 5. 逐元素运算
+## 5. 构造与逐元素运算
+
 ```cpp
-auto c = a + b;                                   // [S:tileVectorAdd]
-auto y = (x - mean_col) * rstd_col;               // (N,D) 与 (N,1) 隐式广播 [S:tileLayerNorm]
-auto r = ct::rsqrt(var + eps_tile);               // [S:tileLayerNorm]
-auto f = ct::element_cast<float>(x_tile);         // 类型转换，常用于 half→float 计算再转回 [S:tileLayerNorm]
-auto e = ct::full<ct::tile<float, ct::shape<BN>>>(1e-5f);   // 填充常量 [S:tileLayerNorm]
-auto z = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();   // [S:tileMatmul]
+auto m   = ct::full<f32_rows>(-FLT_MAX);                     // [E✓:attention]
+auto l   = ct::zeros<f32_rows>();                            // [E✓:attention]
+auto idx = kb * Bc + ct::iota<ct::tile<int, ct::shape<1, Bc>>>();   // 标量 int 与 tile 混合  [E✓:attention]
+scores   = scores * scale;                                   // 标量 float * tile               [E✓:attention]
+auto alpha = ct::exp(m - new_m);                             // [E✓:attention]
+auto new_m = ct::max(m, block_m);                            // 逐元素 max                      [E✓:attention]
+auto v32 = ct::element_cast<float>(v_tile);                  // 类型转换                        [E✓:attention]
+auto r   = ct::rsqrt(var + eps_tile);                        // [S:tileLayerNorm]
 ```
-- 广播规则：大小为 1 的维度可以自动扩展。layernorm 先把 `(BN,)` reshape 成 `(BN,1)`，再与 `(BN,BD)` 运算 [S:tileLayerNorm]。也可以显式写 `ct::broadcast<ct::shape<H, D>>(row)` [S:tileRope]，或 `ct::broadcast(t, ct::shape<R,C>{})` [S:tileSpMV]
-- 标量和 tile 混合运算：整型已在示例中出现（`offset + (k + col_tile) * ROWS + row_tile`）[S:tileSpMV]。浮点标量 ⚠ 头文件允许（标量可推导为 rank-0 tile [H:1589]），但示例为了循环外提改用 `ct::full` [S:tileLayerNorm 注释]
-- 数学函数：`ct::exp`、`exp2`、`log`、`log2`、`sqrt`、`rsqrt`、`pow`、`tanh`、`sin`、`cos`、`abs`、`max(a,b)`、`min(a,b)`、`fma` [H:2428-2484, H:3066-3145]。只支持 `__half`、`__nv_bfloat16`、`float`、`double` 元素 [H:971-975]。示例中只用到了 `rsqrt`，其余为 ⚠
-- 比较运算 `< <= > >= == !=` 返回 bool tile；`&` `&&` `||` `!` 可以组合 mask [H:2339-2426] [S:tileSpMV 用 `&`]
-- 条件选择 ⚠：`ct::select(cond, a, b)`，cond 可以广播 [H:3033]。可用于把 mask 外的分数设为 −inf
+
+- `iota` 按行优先展开整个 tile：`shape<2,4>` 得到 `[[0,1,2,3],[4,5,6,7]]` [E:iota]
+- **广播**：大小为 1 的维度会自动扩展。
+  - attention 中 `(Br,1)` 的 `m`/`l`/`alpha` 直接与 `(Br,Bc)` 的 scores、`(Br,D)` 的 acc 运算；`(1,Bc)` 的 key mask 与 `(Br,Bc)` 运算 [E✓:attention]
+  - 也可显式写 `ct::broadcast<ct::shape<H,D>>(row)` [S:tileRope]
+- 浮点和整型标量都可以直接与 tile 运算 [E✓:attention]。layernorm 示例在循环外先用 `ct::full` 构造常量 tile，是为了让编译器把它提到循环外 [S:tileLayerNorm 注释]
+- 比较运算得到 bool tile：`key_indices < n` [E✓:attention]、`(x % 2) == 0` [E:select]
+- **条件选择**：`ct::select(cond, a, b)`，cond 可以广播 [E✓:attention] [E:select]
+- 其他数学函数：`exp2`、`log`、`sqrt`、`tanh`、`pow`、`min`、`abs`、`fma` 等 ⚠ [H:2428-2484, 3066-3145]。只支持 `__half`、`__nv_bfloat16`、`float`、`double` 元素 [H:971-975]
+- 具名算术 `ct::add(a, b)` 可用于标量 [E✓:add]
 - 形状操作：
-  - `ct::reshape<ct::shape<...>>(t)`：元素总数不变 [S:tileLayerNorm] [S:tileRope]
-  - `ct::transpose(t)`：交换**前两维** [S:tileTranspose] [H:2830-2841]
-  - ⚠ `ct::permute(t, ct::dimension_map<0,2,1>{})`：输出第 i 维 = 输入第 map[i] 维 [H:1841, H:2800-2824]
-  - ⚠ `ct::cat<Dim>(a, b)` [H:3028]、`ct::extract(t, ct::shape<...>{}, i...)` [H:3061]
-- ⚠ 拼接 SiLU（Qwen3MLP 需要）：`x / (1 + exp(-x))`，或 `x * (1/(1+exp(-x)))`，只用到上面列出的运算
+  - `ct::reshape<ct::shape<...>>(t)` [S:tileLayerNorm]，或 `ct::reshape(x, ct::shape{4_ic, 2_ic})` [E:reshape]
+  - `ct::transpose(t)` 交换**前两维** [E✓:attention] [S:tileTranspose] [H:2830-2841]
+  - `ct::permute(x, ct::dimension_map{2_ic, 0_ic, 1_ic})`：输出第 i 维 = 输入第 map[i] 维。`(4,2,2)` → `(2,4,2)`；只改变索引方式，不改变数据 [E:permute] [H:1841, 2800-2824]
+  - ⚠ `ct::cat<Dim>(a, b)`、`ct::extract(...)` [H:3028, 3061]
+- SiLU（Qwen3MLP 需要）可以组合实现：`x / (1 + ct::exp(-x))`。所用运算都在 [E✓] 中出现过，但这个组合本身尚未验证
 
 ---
 
 ## 6. 归约
+
 ```cpp
-auto s2d = ct::sum<1>(x);                         // (BN,BD) → (BN,1)    [S:tileLayerNorm]
-auto s1d = ct::reshape<ct::shape<BN>>(s2d);       // 去掉大小为 1 的维度
-auto rs  = ct::sum(acc, 1_ic);                    // 另一种写法         [S:tileSpMV]
+auto block_m = ct::reduce_max(scores, 1_ic);                 // (Br,Bc) → (Br,1)   [E✓:attention]
+auto block_l = ct::sum(p, 1_ic);                             // (Br,Bc) → (Br,1)   [E✓:attention]
+auto s2d     = ct::sum<1>(x);                                // 模板参数写法        [S:tileLayerNorm]
 ```
-- **归约后 rank 不变，被归约的维度变成 1** [H:2494-2508]，这是示例中总要接 `reshape` 的原因 [S:tileLayerNorm] [S:tileSpMV]
-- 其他归约 ⚠：`reduce_max<D>`、`reduce_min<D>`、`prod<D>`、`max_element<D>`（argmax）、`min_element<D>`、`all_of`、`any_of`、`partial_sum<D>`（前缀和）[H:2508-2675]
-- online softmax 需要的组合 ⚠：`m = reduce_max<1>(s)`，`p = exp(s - m)`，`l = sum<1>(p)`，都按上面签名推出，尚未编译验证
+
+- **归约后 rank 不变，被归约的维度变成 1** [H:2494-2508]。保留 `(Br,1)` 的形状正好便于广播回 `(Br,Bc)` [E✓:attention]。要得到 1 维结果时再 `reshape` [S:tileLayerNorm]
+- 其他归约 ⚠：`reduce_min`、`prod`、`max_element`（argmax）、`min_element`、`all_of`、`any_of`、`partial_sum`（前缀和）[H:2508-2675]
 
 ---
 
 ## 7. 矩阵乘
+
 ```cpp
-auto acc = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();
-int nk = (K + BK - 1) / BK;
-for (auto k : ct::irange(0, nk)) {                // tile 友好的循环 [S:tileMatmul]；普通 for 也可以 [S:tileMatmul matmul_naive]
-  auto a = a_view.load_masked(pid_m, k);          // (BM,BK) __half
-  auto b = b_view.load_masked(k, pid_n);          // (BK,BN) __half
-  acc = ct::mma(a, b, acc);                       // acc += a @ b，fp16 输入、fp32 累加 [S:tileMatmul]
+auto scores = ct::mma(q_tile, ct::transpose(k_tile), ct::zeros<f32_scores>());   // half×half → float 累加  [E✓:attention]
+acc = acc * alpha + ct::matmul(p, v_f32);                                         // float×float → float    [E✓:attention]
+
+auto acc = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();                       // 标准 GEMM 循环          [S:tileMatmul]
+for (auto k : ct::irange(0, nk)) {
+    acc = ct::mma(a_view.load_masked(pid_m, k), b_view.load_masked(k, pid_n), acc);
 }
-c_view.store_masked(acc, pid_m, pid_n);
 ```
-- `ct::mma(a, b, acc)` 返回新的 acc，需要赋值回去 [S:tileMatmul] [H:2922]
-- rank-3 批量版本：`(BQ,BM,BK) x (BQ,BK,BN) + (BQ,BM,BN)`，a/b 的批维可以为 1 [S:tileBmm] [H:2891-2903]
+
+- `mma(x, y, acc)` 计算 `x @ y + acc`，**结果类型与 acc 相同**；支持 2D 和 3D（批量）[E:mma] [H:2922]
+- `matmul(x, y)` 直接返回新 tile，不需要累加器 [E✓:attention] [H:2993]
 - **元素类型组合** [H:2860-2885]：
-  - `__half` / fp8 输入 → 累加器为 `__half` 或 `float`
-  - **`__nv_bfloat16` / tf32 / `float` 输入 → 累加器只能是 `float`**
-  - `double` → `double`；int8 → int32
-  - 两个输入的底层浮点类型必须相同
-- 输出想要半精度：先 `ct::element_cast<T>(acc)` 再 store [S:tileBmm]
-- ⚠ `ct::matmul(a, b)` 直接返回结果 tile；`__half` 输入时结果是 `__half`，bf16/float 输入时是 `float` [H:2955-2993]
-- 计算 Q·Kᵀ：K 块 `(BN, D)` 用 `ct::transpose` 得到 `(D, BN)` 再做 mma [S:tileTranspose 展示了 transpose 用法]。⚠ mma 与 transpose 组合在示例中没有出现
-- 线程块调度：grouped ordering 提升 L2 复用；persistent kernel 用 `ct::irange(bid, total_tiles, num_blocks)` 遍历 [S:tileBmm]
+  - `__half` / fp8 输入 → acc 为 `__half` 或 `float` [E✓:attention] [S:tileMatmul]
+  - **`__nv_bfloat16` / tf32 / `float` 输入 → acc 只能是 `float`**（float×float 已在 [E✓:attention] 和 [E:mma] 中出现）
+  - 两个输入的底层浮点类型必须相同。attention 中先把 `v` 转成 float，再和 float 的 `p` 做 matmul [E✓:attention]
+- `matmul` 的结果类型：`__half` 输入 → `__half`；bf16/tf32/float 输入 → `float` [H:2955-2968]
+- 计算 Q·Kᵀ：把按行存的 K 块 `(Bc,D)` 做 `transpose` 得到 `(D,Bc)` [E✓:attention]
+- 批量 mma 用 3D tile `(BQ,BM,BK) x (BQ,BK,BN)` [S:tileBmm]
+- 循环既可以用 `ct::irange(0, n)` [E✓:attention] [S:tileMatmul]，也可以用普通 for [S:tileMatmul matmul_naive]
 
 ---
 
 ## 8. kernel 启动
+
 ```cpp
-vectorAdd<<<num_blocks>>>(d_a, d_b, d_c, N);                      // 只写 grid      [S:tileVectorAdd]
-transpose<<<dim3(nbn, nbm)>>>(d_a, d_b, n, m);                    // 2D grid        [S:tileTranspose]
-matmul<<<grid, 1>>>(d_C, d_A, d_B, M, N, K);                      // 第二个参数必须为 1 [S:tileMatmul]
-kernel<T, BN, BD, ...><<<dim3(NUM_SMS, 1, 1)>>>(...);             // 模板 kernel    [S:tileLayerNorm]
-checkCudaErrors(cudaGetLastError());                              // 检查启动错误
-checkCudaErrors(cudaDeviceSynchronize());                         // 检查执行错误   [S:helloTile]
+add<<<4, 1>>>(a, b, c);                                      // [E✓:add]
+show_bid<<<dim3(4, 3, 2), 1>>>(d_out);                       // 3D grid       [E✓:bid]
+kernel<Br, Bc, D><<<grid, 1, 0, stream>>>(q, k, v, o, n, scale);   // 带 stream  [E✓:attention]
+vectorAdd<<<num_blocks>>>(...);                              // 省略 block 维度 [S:tileVectorAdd]
+cudaError_t err = cudaGetLastError();                        // 启动错误       [E✓:attention]
+err = cudaDeviceSynchronize();                               // 执行错误       [E✓:attention]
 ```
-- **每个 block 的线程数必须是 1**，可以省略不写 [S:helloTile 注释]
-- grid 通常为 `ceil(元素数 / tile 大小)`，最后一块用 masked 加载/存储处理 [S:tileVectorAdd]
-- persistent 写法：grid 等于 SM 数量，kernel 内用 grid-stride 的 `irange` 循环 [S:tileLayerNorm] [S:tileBmm]
-- 内存管理（`cudaMalloc`、`cudaMemcpy`）和普通 CUDA 一样 [S:*]
-- ⚠ 给 Python 调用：在 .cu 里写一个 `extern "C"` 的 host 函数，在其中用 `<<<>>>` 启动 kernel，编译为 `.so` 后用 ctypes 调用。这是常规 CUDA 做法，不是 tile 文档的内容
+
+- **block 维度必须为 1**（tile kernel 不暴露线程），可以省略 [E✓:bid 注释] [S:helloTile]
+- 典型 grid：`(n + Br - 1) / Br`，最后一块用 masked 访问处理 [E✓:attention]
+- 可以在 host 端写一个模板包装函数，计算 grid 和 scale 后启动并返回 `cudaGetLastError()` [E✓:attention `flash_attention_forward_impl`]。导出给 Python 时，在外面再包一层 `extern "C"` 函数 ⚠（常规 CUDA 写法，ctypes 调用）
+- persistent kernel 写法：grid 等于 SM 数量，kernel 内用 `ct::irange(bid, total, num_blocks)` 循环 [S:tileLayerNorm] [S:tileBmm]
 
 ---
 
-## 9. 对 Qwen3 实现的直接影响
-- bf16 权重可以用 mma（fp32 累加）。但示例全部是 fp16/float，**bf16 路径需要先写一个最小 kernel 在 Modal 上验证**
-- tile 维度必须是 2 的幂：head_dim=128 可以；hidden=2560、intermediate=9728 都能被 128 整除，可以用 128 或 256 宽的 tile 沿 K 循环
-- flash attention 需要 `reduce_max`、`exp`、`select`、`transpose` + `mma`，这些都是 ⚠ 条目，stage-1 之前应先写最小测试 kernel 确认
+## 9. flash attention 模式（[E✓:attention]，以后 attention 模块的起点）
+
+```
+grid = ceil(n / Br)，每个 block 负责一个 Q 块
+m = -FLT_MAX, l = 0, acc = 0                      (Br,1) (Br,1) (Br,D)
+for kb in irange(0, ceil(n/Bc)):
+    s = mma(q, transpose(k), 0) * scale           (Br,Bc) float
+    s = select(key_idx < n, s, -FLT_MAX)          屏蔽越界 key
+    m_new = max(m, reduce_max(s, 1))
+    alpha = exp(m - m_new);  p = exp(s - m_new)
+    acc = acc * alpha + matmul(p, float(v));  l = l * alpha + sum(p, 1);  m = m_new
+o = half(acc / l)
+```
+
+- 用 `-FLT_MAX` 而不是 −inf 做屏蔽值，这样一整行都被屏蔽时，`exp(m - m_new)` 不会出现 inf−inf=NaN
+- 这个示例**只处理了单个序列、单个头**，只有 key 长度屏蔽，**没有 causal mask、batch、padding mask、GQA**，也没有用 `exp2` 优化。Qwen3 的 attention 需要在这个基础上扩展
+- notebook 里的注释写着 “applying causal mask”，但代码实际做的是 key 越界屏蔽（`key_indices < n`），不是 causal
+
+---
+
+## 10. 课程示例的已知问题
+- notebook `hpc-for-ai-week-4-cuda-tile.ipynb` 第 5 单元的 flash_attention.cu 在循环中写了 `O_acc = O_acc * alpha + ...`，但 `O_acc` 没有声明，这份代码无法编译。第 6 单元有运行输出，说明输出来自修改前的另一个版本。`examples/attention.cpp` 改成了 `acc`，是正确版本
+- notebook 第 25、27、29、31 单元（reshape、select、permute、mma）没有 `%%writefile`，也没有输出；第 11、13、15、17、19、21、23 单元只写了文件，没有编译。这些标为 [E]
+
+---
+
+## 11. 对 Qwen3 实现的直接影响
+- **bf16**：示例里都没有 bf16 的 kernel。头文件显示 bf16 输入的 mma 必须用 float 累加。阶段 2 冒烟测试时应同时验证一个 bf16 的 load、mma、store 流程；如果不行，就退回 fp16 或 fp32
+- **tile 维度必须是 2 的幂**：head_dim=128 可以直接用；hidden=2560、intermediate=9728 都能被 128/256 整除，用 128 或 256 宽的 tile 沿 K 循环
+- **attention**：在 [E✓:attention] 的基础上补上 batch 和 head 维度（可以按 `bid().y/.z` 分配，或用 3D/4D 的 span）、causal mask（`select(q_idx >= k_idx, ...)`）、padding mask，以及 GQA（多个 Q 头共用一个 KV 头的索引映射）
