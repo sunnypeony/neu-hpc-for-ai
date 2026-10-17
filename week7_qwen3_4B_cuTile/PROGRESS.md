@@ -12,8 +12,8 @@
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
-| 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head）；先用 Qwen3-0.6B 真实权重，再用 Qwen3-4B | | 未开始 |
-| 8 | （用户负责） | 文本输入输出：tokenizer 由用户选用现成的 C++ 库，不由 Claude 实现 | | 未开始 |
+| 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对（随机权重 + Qwen3-0.6B 真实权重） | | 未开始 |
+| 8 | week7-stage-8-generate | 推理服务：加载真实权重（先 Qwen3-0.6B，最后 Qwen3-4B）；batch 推理（左 padding + attention mask，序列生成 eos 后用 pad 填充）；自回归 greedy 生成（不用 KV cache，每步把完整序列重新跑一遍 forward，取最后位置的 logits 做 argmax，直到 eos 或 max_new_tokens）；与 HF 对比每一步的 logits，以及 `generate(do_sample=False)` 的 token ids 和文本。tokenizer 由用户选用现成的 C++ 库，Claude 不实现 | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
 
@@ -41,7 +41,7 @@
   - `sum`/`reduce_max` 在元素类型中计算，归约前先转成 float
   - kernel 参数只能是指针和标量，不能按值传 struct
   - 权重切片指针要保持 16 字节对齐
-- 阶段 0：不实现 KV cache 和自回归生成（prefill/decode 循环），推理范围到批量前向为止
+- 阶段 0：不实现 KV cache；文本生成采用每步重算完整序列的方式（每步都是同一个完整 forward，没有 prefill/decode 之分），详见 CLAUDE.md“推理与文本生成”
 - 阶段 0：tokenizer 使用现成的 C++ 库，由用户自行选择和集成，Claude 不为此编写代码
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
