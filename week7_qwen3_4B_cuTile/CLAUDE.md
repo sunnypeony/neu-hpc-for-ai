@@ -3,6 +3,7 @@
 ## 目标
 用 CUDA Tile C++ 实现 Qwen3 的批量推理引擎（HPC 课程作业），从零开始搭建。
 参考实现：HF transformers 的 modeling_qwen3.py。
+本作业只要求正确性，不要求性能；性能优化留到以后的作业。
 
 ## 仓库与目录范围
 - 本仓库包含多个课程作业。本作业的所有内容都在 `week7_qwen3_4B_cuTile/` 文件夹中
@@ -36,6 +37,18 @@
 - 所有模块支持 batch（batch 维度 + padding mask）
 - 单模块测试用随机权重；端到端测试先用 Qwen/Qwen3-0.6B 真实权重，最后用 Qwen/Qwen3-4B
 - 生成参考数据时 HF 使用 attn_implementation="eager"
+
+## 推理与文本生成
+- 不实现 KV cache（KV cache 是性能优化，本作业不需要）
+- 必须实现自回归文本生成：输入文本 prompt，逐个生成 token，最后解码成文本
+- 生成方式：每生成一个 token，都把完整序列（prompt + 已生成的 token）重新跑一遍完整 forward，
+  取最后一个位置的 logits，用 greedy（argmax）选出下一个 token，拼到序列末尾；
+  直到遇到 eos 或达到 max_new_tokens
+- 没有 KV cache 就不存在 prefill / decode 两个阶段之分，每一步都是同一个完整 forward
+- batch 中各序列长度不同时使用左 padding + attention mask；某条序列生成 eos 后，
+  后续步骤用 pad 填充，不再计入结果
+- 与 HF 对比两项：每一步的 logits（数值误差在容差内），以及 HF generate(do_sample=False)
+  的生成结果（token ids 和文本）
 
 ## 代码风格
 - 简短、直白、可读；一行一个赋值；不加多余的防御性检查
