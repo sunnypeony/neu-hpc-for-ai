@@ -13,9 +13,30 @@
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对（随机权重 + Qwen3-0.6B 真实权重） | | 未开始 |
-| 8 | week7-stage-8-generate | 推理服务：加载真实权重（先 Qwen3-0.6B，最后 Qwen3-4B）；batch 推理（左 padding + attention mask，序列生成 eos 后用 pad 填充）；自回归 greedy 生成（不用 KV cache，每步把完整序列重新跑一遍 forward，取最后位置的 logits 做 argmax，直到 eos 或 max_new_tokens）；与 HF 对比每一步的 logits，以及 `generate(do_sample=False)` 的 token ids 和文本。tokenizer 由用户选用现成的 C++ 库，Claude 不实现 | | 未开始 |
+| 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
+| 9 | week7-stage-9-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
+| 10 | week7-stage-10-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
+
+### 阶段 8–10 任务明细
+阶段 8 `week7-stage-8-generate`：
+1. 加载真实权重：先用 Qwen3-0.6B，最后用 Qwen3-4B
+2. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
+3. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
+4. batch 推理：左 padding + attention mask；某条序列生成 eos 后，后续步骤用 pad 填充，不计入结果
+5. 自回归 greedy 生成：不用 KV cache，每生成一个 token 都把完整序列重新跑一遍 forward，取最后位置的 logits 做 argmax，拼到序列末尾，直到 eos 或 max_new_tokens
+6. 与 HF 对比：每一步的 logits（在容差内），以及 `generate(do_sample=False)` 的 token ids 和文本
+
+阶段 9 `week7-stage-9-benchmark`：
+1. 在 Modal GPU 上，对多组 batch size × 序列长度（prompt 长度和 max_new_tokens）测量本实现与 HF 的性能
+2. 指标：单次 forward 延迟、端到端生成耗时、吞吐（tokens/s）、显存占用
+3. HF 基线：同一 GPU、同一 dtype；注明 attention 实现方式，以及 HF 是否使用 KV cache（本实现不用）
+4. 结果写入表格和图表，记录 GPU 型号、CUDA 版本、dtype 等测试条件
+
+阶段 10 `week7-stage-10-report`：
+1. 编写 `week7_qwen3_4B_cuTile/README.md` 工作流指南：环境与 Modal 配置、生成测试数据、编译、运行单模块测试、端到端生成、benchmark 的具体命令
+2. 编写最终报告：整体架构、各 kernel 的设计（尤其是融合 flash attention）、正确性结果（各模块误差、生成结果与 HF 是否一致）、阶段 9 的性能结果与分析、已知局限
 
 ## 阶段 0 产出
 - `docs/cutile/`：CUDA Tile 参考资料
@@ -42,7 +63,7 @@
   - kernel 参数只能是指针和标量，不能按值传 struct
   - 权重切片指针要保持 16 字节对齐
 - 阶段 0：不实现 KV cache；文本生成采用每步重算完整序列的方式（每步都是同一个完整 forward，没有 prefill/decode 之分），详见 CLAUDE.md“推理与文本生成”
-- 阶段 0：tokenizer 使用现成的 C++ 库，由用户自行选择和集成，Claude 不为此编写代码
+- 阶段 0：不自己实现 tokenizer，使用现成的 C++ tokenizer 库；选型、接入以及与 HF tokenizer 的对比是阶段 8 的明确任务
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 待解决
