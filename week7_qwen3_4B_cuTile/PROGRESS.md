@@ -6,7 +6,7 @@
 | 阶段 | 分支 | 内容 | PR | 状态 |
 |---|---|---|---|---|
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
-| 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | | 未开始 |
+| 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | | 已提 PR |
 | 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 未开始 |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
@@ -58,6 +58,9 @@
   - modal 未认证；`gh` 的 token 无效（GitHub 操作改用 MCP 工具）
   - 没有 GPU，也没有 nvcc
 
+## 阶段 1 产出
+- `db.py`：三张表 `module`（类名 + safetensors 权重）、`module_arg`（构造参数，一行一个标量）、`test_case`（safetensors 输入 / 期望输出）；对应的 SQLAlchemy 模型；`connect(path)` 建库
+
 ## 重要决定
 - 阶段 0：CUDA Tile API 依据为 `docs/cutile/`，可信度从高到低：课程示例 > 官方文档全文 `official/` > NVIDIA 官方示例 > `cuda_tile.h` 13.4.92。见 `docs/cutile/CHEATSHEET.md`
 - 阶段 0：工具链建议使用 CUDA 13.4（多项 API 是 13.4 才加入的）
@@ -70,6 +73,10 @@
   - 权重切片指针要保持 16 字节对齐
 - 阶段 0：不实现 KV cache；文本生成采用每步重算完整序列的方式（每步都是同一个完整 forward，没有 prefill/decode 之分），详见 CLAUDE.md“推理与文本生成”
 - 阶段 0：不自己实现 tokenizer，使用现成的 C++ tokenizer 库；选型、接入以及与 HF tokenizer 的对比是阶段 8 的明确任务
+- 阶段 1：schema 只存重建计算和判定结果所需的数据：类名、权重、构造参数、输入、期望输出。dtype 和形状从张量本身读取；容差、设备、`use_cache=False`、`attn_implementation="eager"`、比较哪些输出，都是 runner 的固定策略，不进数据库
+- 阶段 1：`module_arg` 把 Qwen3Config 字段和 `__init__` 参数（如 `eps`、`layer_idx`）放在同一命名空间；出现在 `__init__` 签名里的名字直接传给构造函数，其余的传给 Qwen3Config。没有列出的参数保持 HF 默认值
+- 阶段 1：transformers 5.x 的 Qwen3Config 严格检查类型（bool 字段不接受 0/1），所以 `module_arg` 有单独的 `bool_value` 列；`rope_theta` 作为标量 kwarg 传入，由 Qwen3Config 合并进 `rope_parameters`
+- 阶段 1：张量键名规则：输入用 forward 参数名，tuple 元素写成 `name.0`、`name.1`；输出 tuple 用 `0`、`1`（单个张量的输出存为 `0`），ModelOutput 用字段名；None 不存
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 待解决
