@@ -17,10 +17,10 @@
 （阶段 3 之后的拆分是建议，可按需调整。）
 
 ## 重要决定
-- 阶段 0：CUDA Tile API 依据为 `docs/cutile/`（课程示例 > NVIDIA 官方示例 > `cuda_tile.h` 13.4.92 > 在线文档摘要），见 `docs/cutile/CHEATSHEET.md`
+- 阶段 0：CUDA Tile API 依据为 `docs/cutile/`（课程示例 > 官方文档全文 `official/` > NVIDIA 官方示例 > `cuda_tile.h` 13.4.92），见 `docs/cutile/CHEATSHEET.md`
+- 阶段 0：工具链建议使用 CUDA 13.4（多项 API 是 13.4 才加入的）
 - 阶段 0：课程实测可用的工具链是 A10 + CUDA 13.4.59 + 驱动 580 + `nvcc --enable-tile -std=c++20 -arch=sm_80`；阶段 2 冒烟测试时在 Modal 上确认
 
 ## 待解决
-- 官方在线文档全文：环境网络策略拒绝访问 docs.nvidia.com，放行后再抓取，并核对 CHEATSHEET 中标 ⚠ 的条目
 - Modal 认证（`modal token new` 或 MODAL_TOKEN_ID / MODAL_TOKEN_SECRET）
 - 数据类型（bf16 / fp16 / fp32）与误差容差；bf16 tile kernel 尚无示例

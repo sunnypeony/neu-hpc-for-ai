@@ -1,7 +1,7 @@
 # CUDA Tile C++ API 摘要
 
 来源：`cuda_tile.h`（`nvidia-cuda-crt==13.4.92`，`include/crt/cuda_tile.h`）。`Hxxxx` 表示该头文件的行号。
-这里只记录签名和约束，用自己的话描述；语义说明以 CHEATSHEET.md 和官方示例为准。
+这里只记录签名和约束，用自己的话描述。**官方 API 文档全文已在 `official/api-reference/`，语义以官方文档为准**；本文件保留作为带头文件行号的快速索引。
 命名空间：`cuda::tiles`（实际是 `cuda::tiles::inline __1`，H74），惯用别名 `namespace ct = cuda::tiles;`。
 
 ## 0. 编译前提
@@ -78,7 +78,7 @@
 | API | 说明 | 位置 |
 |---|---|---|
 | `ct::load(ptrs)` | 逐元素加载 | H2706 |
-| `ct::load_masked(ptrs, mask[, padding])` | mask 为 false 的元素不访存，取 padding（未给则未说明，示例都显式给） | H2712, H2722 |
+| `ct::load_masked(ptrs, mask[, padding])` | mask 为 false 的元素不访存，取 padding；不给 padding 时值未指定（[official/api-reference/memory_operations.md](official/api-reference/memory_operations.md)） | H2712, H2722 |
 | `ct::store(ptrs, value)` / `ct::store_masked(ptrs, value, mask)` | 逐元素存储 | H2766, H2774 |
 | `atomic_load/store[_masked]`、`atomic_add/sub/min/max/and/or/xor/xchg/compare_exchange[_masked]` | 原子操作；`atomic_add` 支持 int32/64、float、double、`__half`，`__nv_bfloat16` 需 sm_90+ | H3779-3784 |
 
