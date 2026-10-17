@@ -13,9 +13,9 @@
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head）；先用 Qwen3-0.6B 真实权重，再用 Qwen3-4B | | 未开始 |
-| 8 | week7-stage-8-generate | 批量生成：KV cache、prefill + decode 循环、greedy 解码；与 HF `generate` 的输出比对 | | 未开始 |
+| 8 | （用户负责） | 文本输入输出：tokenizer 由用户选用现成的 C++ 库，不由 Claude 实现 | | 未开始 |
 
-（阶段 3 之后的拆分是建议，可按需调整。阶段 8 是否属于作业范围需要确认，见“待解决”。）
+（阶段 3 之后的拆分是建议，可按需调整。）
 
 ## 阶段 0 产出
 - `docs/cutile/`：CUDA Tile 参考资料
@@ -41,6 +41,7 @@
   - `sum`/`reduce_max` 在元素类型中计算，归约前先转成 float
   - kernel 参数只能是指针和标量，不能按值传 struct
   - 权重切片指针要保持 16 字节对齐
+- 阶段 0：tokenizer 使用现成的 C++ 库，由用户自行选择和集成，Claude 不为此编写代码
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 待解决
@@ -50,4 +51,4 @@
   - `nvcc -shared -Xcompiler -fPIC` 编译出含 tile 代码的 `.so` 后，能否被 ctypes 调用
   - bf16 的加载、mma、存储流程
   - CHEATSHEET 中其余标 ⚠ 的写法
-- 阶段 8（KV cache + 生成循环）是否在作业要求内：CLAUDE.md 只写了“批量推理引擎”和端到端测试，没有明确要求生成
+- 自回归生成所需的 KV cache 和 prefill/decode 循环，目前没有阶段负责；需要确认是否在作业范围内
