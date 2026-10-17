@@ -41,6 +41,7 @@
   - `sum`/`reduce_max` 在元素类型中计算，归约前先转成 float
   - kernel 参数只能是指针和标量，不能按值传 struct
   - 权重切片指针要保持 16 字节对齐
+- 阶段 0：不实现 KV cache 和自回归生成（prefill/decode 循环），推理范围到批量前向为止
 - 阶段 0：tokenizer 使用现成的 C++ 库，由用户自行选择和集成，Claude 不为此编写代码
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
@@ -51,4 +52,3 @@
   - `nvcc -shared -Xcompiler -fPIC` 编译出含 tile 代码的 `.so` 后，能否被 ctypes 调用
   - bf16 的加载、mma、存储流程
   - CHEATSHEET 中其余标 ⚠ 的写法
-- 自回归生成所需的 KV cache 和 prefill/decode 循环，目前没有阶段负责；需要确认是否在作业范围内
