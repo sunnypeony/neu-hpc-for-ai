@@ -10,7 +10,7 @@
 | 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 未开始 |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
-| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax） | | 未开始 |
+| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对（随机权重 + Qwen3-0.6B 真实权重） | | 未开始 |
 | 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
@@ -19,7 +19,11 @@
 
 （阶段 3 之后的拆分是建议，可按需调整。）
 
-### 阶段 8–10 任务明细
+### 阶段 5、8–10 任务明细
+阶段 5 `week7-stage-5-attention`（两级测试）：
+1. flash attention kernel 单独测试：对照 HF 的 `eager_attention_forward`，覆盖 GQA、causal mask、padding mask 和不同 batch / 序列长度
+2. 整个 Qwen3Attention 模块测试：q/k/v 投影、q_norm/k_norm、RoPE、attention、o_proj，复用阶段 2–4 的 kernel，对照 HF 的 Qwen3Attention
+
 阶段 8 `week7-stage-8-generate`：
 1. 加载真实权重：先用 Qwen3-0.6B，最后用 Qwen3-4B
 2. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
@@ -31,7 +35,9 @@
 阶段 9 `week7-stage-9-benchmark`：
 1. 在 Modal GPU 上，对多组 batch size × 序列长度（prompt 长度和 max_new_tokens）测量本实现与 HF 的性能
 2. 指标：单次 forward 延迟、端到端生成耗时、吞吐（tokens/s）、显存占用
-3. HF 基线：同一 GPU、同一 dtype；注明 attention 实现方式，以及 HF 是否使用 KV cache（本实现不用）
+3. HF 基线（同一 GPU、同一 dtype，注明 attention 实现方式）：
+   - 单次 forward 延迟：本实现与 HF 直接对比
+   - 端到端生成耗时：HF 分别用 `use_cache=True` 和 `use_cache=False` 各测一次（本实现不用 KV cache），报告中分开呈现
 4. 结果写入表格和图表，记录 GPU 型号、CUDA 版本、dtype 等测试条件
 
 阶段 10 `week7-stage-10-report`：
