@@ -25,7 +25,7 @@
   - Modal 镜像：`modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`，
     pip 安装 `torch==2.14.1`（自带 CUDA 13.0 运行时）、`safetensors==0.8.0`、`sqlalchemy>=2.0`、`numpy`
   - CUDA 版本：13.4（镜像 13.4.3，nvcc V13.4.92）；驱动 610.57.04
-  - GPU：Modal `gpu="A10"`（实际为 NVIDIA A10G，sm_86）
+  - GPU：Modal `gpu="A10"`（实际分到过 NVIDIA A10G 和 NVIDIA A10，都是 sm_86，都能运行）
   - 编译命令：`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC <x>.cu -o lib<x>.so`
   - `.so` 通过 ctypes 调用；`extern "C"` 包装函数返回 `cudaError_t`（0 表示成功）
   - 镜像中 `sqlite3.sqlite_version` 为 3.44.2（≥ 3.37）

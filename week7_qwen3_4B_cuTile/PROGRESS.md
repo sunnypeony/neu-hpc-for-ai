@@ -7,7 +7,7 @@
 |---|---|---|---|---|
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
 | 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已提 PR |
-| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已提 PR（MLP 的 Modal GPU 结果待补） |
+| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已提 PR |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
@@ -98,15 +98,14 @@
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
-- `smoke_test/`：工具链冒烟测试。`vector_add.cu`（bf16 vector add tile kernel，`extern "C"` 导出）、`run_vector_add.py`（ctypes 调用，与 CPU 结果逐位比对，检查 `sqlite3.sqlite_version` ≥ 3.37）、`modal_vector_add.py`。2026-10-18 用户在 Modal 上运行通过（A10G，CUDA 13.4.3，驱动 610.57.04，sqlite 3.44.2），配置写入 CLAUDE.md“工具链”
+- `smoke_test/`：工具链冒烟测试。`vector_add.cu`（bf16 vector add tile kernel，`extern "C"` 导出）、`run_vector_add.py`（ctypes 调用，与 CPU 结果逐位比对，检查 `sqlite3.sqlite_version` ≥ 3.37）、`modal_vector_add.py`。2026-10-18 在 Modal 上运行通过（用户账户上为 A10G，云端会话账户上为 A10；CUDA 13.4.3，驱动 610.57.04，sqlite 3.44.2），配置写入 CLAUDE.md“工具链”
 - Qwen3MLP 四件套（后续模块的模板）：
   - `generate_mlp_test.py`：4 个 module（hidden×intermediate = 64×128、40×104、136×328、2560×9728）× 4 个输入形状（batch×seq = 1×1、1×7、2×5、3×33），bf16 随机权重，在本地 CPU 上运行 HF 生成期望输出
   - `qwen3_mlp.cu`：两个 tile kernel：`gate_up_silu_kernel`（gate、up 两个 fp32 累加器，SiLU 与乘法在 fp32 中完成，结果 h 存为 bf16）和通用的 `linear_kernel`（y = x Wᵀ，down_proj 使用，之后的投影层可直接复用）；tile 为 32×64，K 步长 64，边缘块用 masked load/store
   - `run_mlp.py`：用 SQLAlchemy 选出 `Qwen3MLP` 的测试用例，`run_case()` 是模块相关部分，其余（读库、比对、汇总）各模块通用
   - `modal_mlp.py`：挂载 `week7_qwen3_4B_cuTile/`（不含 docs、.so），编译 `qwen3_mlp.cu` 后运行 `run_mlp.py`
 - 本地验证：`qwen3_mlp.cu` 用 CUDA 13.4.92 编译通过（无 GPU）；`run_mlp.py` 的读库和比对逻辑用 CPU 模拟的 kernel 数值验证过（16/16，最大绝对误差 3.9e-3）
-- 未验证：`qwen3_mlp.cu` 在 GPU 上的运行结果。本会话的 Modal 账户未绑定付款方式，不能运行 GPU 函数
+- 2026-10-18 `modal run modal_mlp.py`（A10）：16 / 16 通过，最大绝对误差 3.906e-3（约 2 个 bf16 ulp），与 CPU 模拟一致
 
 ## 待解决
-- 阶段 2：`modal run modal_mlp.py` 的 GPU 结果待补（云端会话的 Modal 账户未绑定付款方式；冒烟测试由用户用学校账户运行）
-- 未确认事项：bf16 的 mma（阶段 2 MLP 首次使用，待 GPU 结果）；CHEATSHEET 中其余标 ⚠ 的写法
+- 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
