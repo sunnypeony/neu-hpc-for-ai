@@ -21,7 +21,15 @@
 ## 工具链
 - 编译和运行都在 Modal 的 GPU 上进行（本地没有 GPU）
 - Modal 镜像、CUDA 版本、GPU 型号、编译命令以阶段 2 第一步（vector add 冒烟测试）验证通过的配置为准，记录在本节下方
-- （冒烟测试通过后由你补充：镜像、CUDA 版本、GPU 型号、nvcc 编译命令）
+- 阶段 2 冒烟测试（`smoke_test/`，2026-10-18）验证通过的配置：
+  - Modal 镜像：`modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`，
+    pip 安装 `torch==2.14.1`（自带 CUDA 13.0 运行时）、`safetensors==0.8.0`、`sqlalchemy>=2.0`、`numpy`
+  - CUDA 版本：13.4（镜像 13.4.3，nvcc V13.4.92）；驱动 610.57.04
+  - GPU：Modal `gpu="A10"`（实际为 NVIDIA A10G，sm_86）
+  - 编译命令：`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC <x>.cu -o lib<x>.so`
+  - `.so` 通过 ctypes 调用；`extern "C"` 包装函数返回 `cudaError_t`（0 表示成功）
+  - 镜像中 `sqlite3.sqlite_version` 为 3.44.2（≥ 3.37）
+- 在云端会话（经 HTTPS 代理）里使用 modal 客户端需要 `pip install 'modal[api-proxy-support]'`
 
 ## 工作流（每个模块都按这个流程）
 1. generate_<module>_test.py：随机权重跑 HF 模块，按 schema 写入 SQLite
