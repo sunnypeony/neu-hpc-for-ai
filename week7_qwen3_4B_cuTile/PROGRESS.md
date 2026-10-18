@@ -7,7 +7,7 @@
 |---|---|---|---|---|
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
 | 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已提 PR |
-| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 未开始 |
+| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 进行中（冒烟测试卡在 Modal 认证，见“待解决”） |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
@@ -92,8 +92,13 @@
 - 阶段 1：`requirements.txt` 固定 `torch==2.14.1`、`transformers==5.20.1`、`safetensors==0.8.0`（阶段 1 验证时使用的版本）
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
+## 阶段 2 进展（未完成）
+- `smoke_test/`：`vector_add.cu`（bf16 vector add tile kernel，`extern "C"` 导出）、`run_vector_add.py`（ctypes 调用，与 CPU 结果逐位比对，检查 `sqlite3.sqlite_version` ≥ 3.37）、`modal_vector_add.py`（镜像 `nvidia/cuda:13.4.3-devel-ubuntu24.04` + Python 3.12，GPU `A10`）
+- 已在云端容器本地验证（无 GPU）：用 PyPI 上的 CUDA 13.4.92 组件（`nvidia-cuda-nvcc`、`nvidia-nvvm`、`nvidia-cuda-tileiras`、`nvidia-cuda-crt`、`nvidia-cuda-runtime`、`nvidia-cuda-cccl`）拼出的 nvcc，`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC` 能编译出 `.so`，`--dryrun` 确认调用了 `tileiras`；ctypes 能加载 `.so` 并找到导出函数（无驱动时返回 cudaError 35）
+- 未验证：在 Modal GPU 上运行（Modal 未认证）。按阶段 2 指令，冒烟测试未跑通前不开始 Qwen3MLP
+
 ## 待解决
-- Modal 认证（`modal token new` 或设置 MODAL_TOKEN_ID / MODAL_TOKEN_SECRET）
+- **阻塞阶段 2**：Modal 认证（在云端环境设置里添加环境变量 MODAL_TOKEN_ID / MODAL_TOKEN_SECRET，或本地 `modal token new`）
 - 数据类型（bf16 / fp16 / fp32）与误差容差；目前没有任何 bf16 tile kernel 的运行示例
 - 阶段 2 冒烟测试需要验证的未确认事项：
   - `nvcc -shared -Xcompiler -fPIC` 编译出含 tile 代码的 `.so` 后，能否被 ctypes 调用
