@@ -6,9 +6,9 @@
 | 阶段 | 分支 | 内容 | PR | 状态 |
 |---|---|---|---|---|
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
-| 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已提 PR |
-| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已提 PR |
-| 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
+| 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已 merge |
+| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已 merge |
+| 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已提 PR |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
@@ -95,6 +95,13 @@
 - 阶段 2：中间缓冲区由 Python 端用 torch 分配后传给 `extern "C"` 函数；`extern "C"` 函数返回 `cudaError_t`
 - 阶段 2：容差为 runner 策略：`|actual - expected| <= TOL * (|expected| + mean|expected|)`，MLP 用 TOL = 2^-5（理由见 `run_mlp.py` 注释和阶段 2 交接报告）
 - 阶段 2：运行方式为 `python run_<module>.py <db> <lib.so>`；数据库文件名 `<module>_test.db`，不提交
+- 阶段 3 起所有模块遵守的约定（由阶段 2 确定）：
+  1. 精度约定：kernel 内部用 fp32 计算，kernel 之间传递的张量用 bf16；不刻意模仿 HF 的中间舍入
+  2. 容差规则：所有模块的单元测试沿用 `|actual − expected| ≤ TOL · (|expected| + mean|expected|)` 的形式。TOL 按模块分别确定：先在 CPU 上按 kernel 的数值方式重放全部 case，得到最坏比值，再取留有余量的 2 的幂作为 TOL。报告中写明最坏比值和所取的 TOL。端到端测试的判定标准到阶段 8 另定
+- 阶段 3：读库、比对、逐 case 输出和汇总抽到 `runner.py` 的 `run_tests(db_path, class_name, run_case, tol)`；每个 `run_<module>.py` 只写 TOL、ctypes 声明和 `run_case()`
+- 阶段 3：Modal 镜像、GPU、nvcc 命令和“编译 + 运行”步骤抽到 `modal_common.py`；每个 `modal_<module>.py` 只定义 app 和 `compile_and_run("<module>")`
+- 阶段 3：RMSNorm 接口按“行数 × 行长”设计：`qwen3_rmsnorm(x, weight, out, rows, hidden, eps)`，任何最后一维为 hidden 的连续张量都视为 (rows, hidden)，阶段 5 的 q_norm / k_norm 直接复用；eps 由 runner 从 `module_arg` 读取后作为 kernel 参数传入
+- 阶段 3：RMSNorm 的 TOL = 2^-6（CPU 重放最坏比值 2^-7.11 = 7.24e-3）
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -106,6 +113,17 @@
   - `modal_mlp.py`：挂载 `week7_qwen3_4B_cuTile/`（不含 docs、.so），编译 `qwen3_mlp.cu` 后运行 `run_mlp.py`
 - 本地验证：`qwen3_mlp.cu` 用 CUDA 13.4.92 编译通过（无 GPU）；`run_mlp.py` 的读库和比对逻辑用 CPU 模拟的 kernel 数值验证过（16/16，最大绝对误差 3.9e-3）
 - 2026-10-18 `modal run modal_mlp.py`（A10）：16 / 16 通过，最大绝对误差 3.906e-3（约 2 个 bf16 ulp），与 CPU 模拟一致
+
+## 阶段 3 产出
+- `runner.py`（新）：各模块共用的读库、比对、逐 case 输出和汇总；`run_mlp.py` 改为调用它（输出行中输入形状改为按参数名列出）
+- `modal_common.py`（新）：共用的 Modal 镜像、GPU、nvcc 命令和 `compile_and_run()`；`modal_mlp.py` 改为调用它
+- Qwen3RMSNorm 四件套：
+  - `generate_rmsnorm_test.py`：4 个 module（hidden, eps）= (128, 1e-6)、(40, 1e-6)、(1000, 1e-5)、(2560, 1e-6)，权重为 `randn`（不是默认的全 1）；输入形状 batch×seq = 1×1、1×7、2×5、3×33，hidden=128 时输入为 4 维 (batch, seq, num_heads, 128)，num_heads 取 32 和 8；hidden=1000 和 2560 另有一个输入乘 1e-3 的 case（2×5），使 eps 影响结果。共 22 个 case
+  - `qwen3_rmsnorm.cu`：`rmsnorm_kernel`，每个 block 处理 16 行，按 256 列的 tile 沿行循环两遍：第一遍 fp32 累加平方和，第二遍在 fp32 中计算 x · rstd · weight 后舍入一次成 bf16；尾部 tile 用 masked load/store
+  - `run_rmsnorm.py`：TOL = 2^-6，`run_case()` 把输入视为 (rows, hidden)，eps 从 `module_arg` 读取
+  - `modal_rmsnorm.py`
+- CPU 重放：全部 22 个 case 的最坏比值 2^-7.11（7.24e-3）；把 eps 换成另一个值（1e-6 ↔ 1e-5）时，两个小输入 case 的比值为 0.54 和 1.26，远超 TOL，所以 eps 是否正确传入可以测出
+- 2026-10-18 `modal run modal_rmsnorm.py`（A10）：22 / 22 通过，最大绝对误差 6.25e-2（|y| 在 8–16 区间时的 1 个 bf16 ulp）；重构后 `modal run modal_mlp.py`：16 / 16 通过，最大绝对误差 3.906e-3
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
