@@ -7,7 +7,7 @@
 -- Several test cases can share one module.
 CREATE TABLE IF NOT EXISTS module (
     id         INTEGER PRIMARY KEY,
-    class_name TEXT NOT NULL,  -- e.g. 'Qwen3MLP', 'Qwen3Attention'
+    class_name TEXT NOT NULL,  -- a class or function name from modeling_qwen3, e.g. 'Qwen3MLP', 'eager_attention_forward'
     weights    BLOB NOT NULL   -- safetensors of state_dict(); empty bundle if no weights
 ) STRICT;
 

@@ -83,6 +83,13 @@
 - 阶段 1：`use_cache` 等设置是 Qwen3Config 字段，存进 `module_arg`；Qwen3DecoderLayer 和 Qwen3Model 的测试用例一律 `use_cache=False`。没有 `test_case_arg` 表
 - 阶段 1：transformers 5.x 的 Qwen3Config 严格检查类型（bool 字段不接受 0/1），所以 `module_arg` 有单独的 `bool_value` 列；`rope_theta` 作为标量 kwarg 传入，由 Qwen3Config 合并进 `rope_parameters`
 - 阶段 1：`inputs` 只存 forward 的张量参数，键为参数名，tuple 元素写成 `name.0`、`name.1`；缺失的参数不传，使用默认值。`outputs` 中 tuple 用 `0`、`1`（单个张量的输出存为 `0`），ModelOutput 用字段名；None 不存
+- 阶段 1：生成器约定（阶段 2 起所有生成器遵守）：
+  - 列表/字典类型的配置（如 `layer_types`、`rope_parameters`）不存；改存它们依赖的、计算会用到的标量：`use_sliding_window=False`、`rope_theta`。`max_window_layers` 不存（仅在滑动窗口开启时有意义）
+  - CUDA 实现的固定前提：所有层都是全局 attention，RoPE 为标准类型（无 `rope_scaling`）
+  - 计算用到的其他标量都要存，例如 `attention_bias=False`、`hidden_act='silu'`、`rms_norm_eps`、`head_dim`
+  - Qwen3Attention 的输出只存键 `0`（attn_output），不存 attn_weights；runner 只比对 `0`
+  - 阶段 5 的 `eager_attention_forward` 存成一行 module：权重为空 bundle，`num_key_value_groups` 和 `scaling` 存入 `module_arg`，`dropout` 固定为 0，作为 runner 策略
+- 阶段 1：`requirements.txt` 固定 `torch==2.14.1`、`transformers==5.20.1`、`safetensors==0.8.0`（阶段 1 验证时使用的版本）
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 待解决
