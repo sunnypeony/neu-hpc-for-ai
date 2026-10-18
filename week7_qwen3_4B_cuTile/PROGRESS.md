@@ -8,8 +8,8 @@
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
 | 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已 merge |
 | 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已 merge |
-| 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已提 PR |
-| 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
+| 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已 merge |
+| 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已提 PR |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对：随机权重的测试存数据库；真实 Qwen3-0.6B 权重的 logits 在运行时直接和 HF 对比，不存数据库 | | 未开始 |
@@ -102,6 +102,12 @@
 - 阶段 3：Modal 镜像、GPU、nvcc 命令和“编译 + 运行”步骤抽到 `modal_common.py`；每个 `modal_<module>.py` 只定义 app 和 `compile_and_run("<module>")`
 - 阶段 3：RMSNorm 接口按“行数 × 行长”设计：`qwen3_rmsnorm(x, weight, out, rows, hidden, eps)`，任何最后一维为 hidden 的连续张量都视为 (rows, hidden)，阶段 5 的 q_norm / k_norm 直接复用；eps 由 runner 从 `module_arg` 读取后作为 kernel 参数传入
 - 阶段 3：RMSNorm 的 TOL = 2^-6（CPU 重放最坏比值 2^-7.11 = 7.24e-3）
+- 阶段 4：`runner.py` 先比较形状，actual 与 expected 形状不同即判为 FAIL（防止广播导致误判通过）；max_abs_err 用 `torch.maximum` 累计，NaN 会显示出来
+- 阶段 4：`run_<module>.py` / `modal_<module>.py` 的内容约定写入 CLAUDE.md“工作流”
+- 阶段 4：`smoke_test/` 在开发期间保留，阶段 10 最终提交前删除；删除时要同时修改 `modal_common.py` 的 docstring 和 CLAUDE.md“工具链”中引用它的地方
+- 阶段 4：RoPE 测试对象为 `Qwen3RotaryEmbedding` + `apply_rotary_pos_emb` 的组合：输入 q (batch, heads, seq, head_dim)、k (batch, kv_heads, seq, head_dim)、position_ids (batch, seq) int64，输出 `0` = 旋转后的 q、`1` = 旋转后的 k。module 记为 `Qwen3RotaryEmbedding`，weights 为空 bundle（inv_freq 是 non-persistent buffer），`module_arg` 存 `head_dim`、`rope_theta`。只支持默认 RoPE 类型
+- 阶段 4：RoPE 接口 `qwen3_rope(x, positions, out, tokens, heads, head_dim, theta)`，一次处理一个张量（q、k 各调用一次）；kernel 布局为连续的 (batch, seq, heads, head_dim)，即 view + q_norm/k_norm 之后、transpose 之前的布局，阶段 5 可直接接 RMSNorm 的输出。runner 负责 HF 布局与 kernel 布局之间的转换
+- 阶段 4：RoPE 的 TOL = 2^-5（CPU 重放最坏比值 2^-6.24 = 1.33e-2，GPU 实测相同）
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -124,6 +130,16 @@
   - `modal_rmsnorm.py`
 - CPU 重放：全部 22 个 case 的最坏比值 2^-7.11（7.24e-3）；把 eps 换成另一个值（1e-6 ↔ 1e-5）时，两个小输入 case 的比值为 0.54 和 1.26，远超 TOL，所以 eps 是否正确传入可以测出
 - 2026-10-18 `modal run modal_rmsnorm.py`（A10）：22 / 22 通过，最大绝对误差 6.25e-2（|y| 在 8–16 区间时的 1 个 bf16 ulp）；重构后 `modal run modal_mlp.py`：16 / 16 通过，最大绝对误差 3.906e-3
+
+## 阶段 4 产出
+- 阶段 3 遗留项：`runner.py` 形状检查与 NaN 显示；CLAUDE.md 工作流补充共用文件约定；`smoke_test/` 的去留记录在“重要决定”。重跑 `modal run modal_mlp.py`：16 / 16；`modal run modal_rmsnorm.py`：22 / 22
+- RoPE 四件套：
+  - `generate_rope_test.py`：2 个 module（head_dim, rope_theta, q 头数, k 头数）= (128, 1e6, 32, 8)（Qwen3-4B）、(64, 1e4, 4, 2)；每个 module 4 个 case，position_ids 为 1×1 的 [[40000]]、1×7 的 arange、2×5 两行分别从 0 和 3 起、3×33 三行分别从 0、17、40927 起（最大 40959）。q、k 为 bf16 `randn`，共 8 个 case
+  - `qwen3_rope.cu`：`rope_kernel`，grid = (tokens, ceil(heads / 8))，每个 block 处理一个 token 的 8 个头；把 x 视为 (tokens, heads, 2, head_dim/2)，第三维的块 0 / 1 分别取前半和后半，按 64 列的 tile 沿半维循环（尾部 masked）。inv_freq = 1 / `ct::pow`(theta, 2i/head_dim)（与 HF 的算式相同），角度 = p · inv_freq，`ct::cos` / `ct::sin`，旋转都在 fp32 中，最后舍入一次成 bf16
+  - `run_rope.py`：TOL = 2^-5；q、k 各转置成 kernel 布局后调用一次，结果转回 HF 布局；head_dim、rope_theta 从 `module_arg` 读取
+  - `modal_rope.py`
+- CPU 重放：最坏比值 2^-6.24（case 4，3×33，最坏元素 1.325e-2 在起始位置 17 的那一行；起始 40927 的行为 1.320e-2，几乎相同；1×1 位置 40000 的 case 为 2^-6.60）。误差主要来自 HF 把 cos/sin 舍入成 bf16。把 rope_theta 换成另一个 module 的值（1e6 ↔ 1e4）时，各 case 的比值为 1.62–4.53，远超 TOL
+- 2026-10-18 `modal run modal_rope.py`（A10）：8 / 8 通过，最大绝对误差 3.125e-2；GPU 输出与 CPU fp32 重放只有约 0.02% 的元素相差 1 个 bf16 ulp（集中在大位置的 case）
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）

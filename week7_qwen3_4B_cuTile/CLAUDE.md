@@ -38,6 +38,11 @@
 4. modal_<module>.py：在 Modal GPU 上编译并运行测试
 - schema 和 SQLAlchemy 模型由阶段 1 产出，所有模块共用，不为单个模块另建表
 - Qwen3MLP 是第一个实现的模块；之后的模块以 MLP 的四个文件为结构模板，尽量复用代码
+- 共用文件（阶段 3 起）：
+  - `run_<module>.py` 只包含 TOL（及推导注释）、ctypes 声明和 `run_case()`，最后调用 `runner.run_tests`；
+    读库、比对（含形状检查）、逐 case 输出和汇总都在 `runner.py` 中
+  - `modal_<module>.py` 只定义 app 并调用 `modal_common.compile_and_run("<module>")`；
+    镜像、GPU、nvcc 命令都在 `modal_common.py` 中
 
 ## 硬性要求
 - 所有模型计算在 CUDA Tile kernel 中完成，不得调用 torch/cuBLAS 做模型计算
