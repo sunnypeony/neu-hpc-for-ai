@@ -7,12 +7,12 @@
 |---|---|---|---|---|
 | 0 | week7-stage-0-setup | CUDA Tile 参考资料（docs/cutile/）、项目骨架、环境检查 | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) | 已 merge |
 | 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已提 PR |
-| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 未开始 |
+| 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | | 未开始 |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | | 未开始 |
 | 4 | week7-stage-4-rope | Rotary embedding | | 未开始 |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
-| 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对（随机权重 + Qwen3-0.6B 真实权重） | | 未开始 |
+| 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对：随机权重的测试存数据库；真实 Qwen3-0.6B 权重的 logits 在运行时直接和 HF 对比，不存数据库 | | 未开始 |
 | 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
 | 9 | week7-stage-9-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
 | 10 | week7-stage-10-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
@@ -59,7 +59,9 @@
   - 没有 GPU，也没有 nvcc
 
 ## 阶段 1 产出
-- `db.py`：三张表 `module`（类名 + safetensors 权重）、`module_arg`（构造参数，一行一个标量）、`test_case`（safetensors 输入 / 期望输出）；对应的 SQLAlchemy 模型；`connect(path)` 建库
+- `schema.sql`：schema 的唯一来源。三张 STRICT 表：`module`（类名 + safetensors 权重）、`module_arg`（构造参数，一行一个标量）、`test_case`（safetensors 输入 / 期望输出）
+- `db.py`：与 `schema.sql` 一致的 SQLAlchemy 模型；`connect(path)` 执行 `schema.sql` 建库，每个连接开启 `PRAGMA foreign_keys = ON`
+- `check_db.py`：极简检查，在临时数据库里写入再读出一个 module、几条 module_arg 和一个 test_case，并确认不存在的 `module_id` 会被拒绝
 
 ## 重要决定
 - 阶段 0：CUDA Tile API 依据为 `docs/cutile/`，可信度从高到低：课程示例 > 官方文档全文 `official/` > NVIDIA 官方示例 > `cuda_tile.h` 13.4.92。见 `docs/cutile/CHEATSHEET.md`
@@ -73,10 +75,14 @@
   - 权重切片指针要保持 16 字节对齐
 - 阶段 0：不实现 KV cache；文本生成采用每步重算完整序列的方式（每步都是同一个完整 forward，没有 prefill/decode 之分），详见 CLAUDE.md“推理与文本生成”
 - 阶段 0：不自己实现 tokenizer，使用现成的 C++ tokenizer 库；选型、接入以及与 HF tokenizer 的对比是阶段 8 的明确任务
-- 阶段 1：schema 只存重建计算和判定结果所需的数据：类名、权重、构造参数、输入、期望输出。dtype 和形状从张量本身读取；容差、设备、`use_cache=False`、`attn_implementation="eager"`、比较哪些输出，都是 runner 的固定策略，不进数据库
-- 阶段 1：`module_arg` 把 Qwen3Config 字段和 `__init__` 参数（如 `eps`、`layer_idx`）放在同一命名空间；出现在 `__init__` 签名里的名字直接传给构造函数，其余的传给 Qwen3Config。没有列出的参数保持 HF 默认值
+- 阶段 1：`schema.sql` 是 schema 的唯一来源；`db.py` 不再内嵌 SQL，`connect()` 读取并执行 `schema.sql`，SQLAlchemy 模型与之保持一致。表使用 STRICT，要求 SQLite ≥ 3.37
+- 阶段 1：每个新连接执行 `PRAGMA foreign_keys = ON`（通过 SQLAlchemy 的 connect 事件），引用不存在的 `module_id` 会被拒绝
+- 阶段 1：数据库只存随机权重的测试；真实权重的测试在运行时直接和 HF 对比，不存数据库
+- 阶段 1：schema 只存重建计算和判定结果所需的数据：类名、权重、构造参数、输入、期望输出。dtype 和形状从张量本身读取；容差、设备、`attn_implementation="eager"`、比较哪些输出，都是 runner 的固定策略，不进数据库
+- 阶段 1：`module_arg` 存下模块计算用到的所有标量参数，包括取自默认值的，这样 CUDA 端不依赖 HF 的默认值。Qwen3Config 字段和 `__init__` 参数（如 `eps`、`layer_idx`）在同一命名空间；出现在 `__init__` 签名里的名字直接传给构造函数，其余的传给 Qwen3Config
+- 阶段 1：`use_cache` 等设置是 Qwen3Config 字段，存进 `module_arg`；Qwen3DecoderLayer 和 Qwen3Model 的测试用例一律 `use_cache=False`。没有 `test_case_arg` 表
 - 阶段 1：transformers 5.x 的 Qwen3Config 严格检查类型（bool 字段不接受 0/1），所以 `module_arg` 有单独的 `bool_value` 列；`rope_theta` 作为标量 kwarg 传入，由 Qwen3Config 合并进 `rope_parameters`
-- 阶段 1：张量键名规则：输入用 forward 参数名，tuple 元素写成 `name.0`、`name.1`；输出 tuple 用 `0`、`1`（单个张量的输出存为 `0`），ModelOutput 用字段名；None 不存
+- 阶段 1：`inputs` 只存 forward 的张量参数，键为参数名，tuple 元素写成 `name.0`、`name.1`；缺失的参数不传，使用默认值。`outputs` 中 tuple 用 `0`、`1`（单个张量的输出存为 `0`），ModelOutput 用字段名；None 不存
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 待解决
@@ -85,4 +91,5 @@
 - 阶段 2 冒烟测试需要验证的未确认事项：
   - `nvcc -shared -Xcompiler -fPIC` 编译出含 tile 代码的 `.so` 后，能否被 ctypes 调用
   - bf16 的加载、mma、存储流程
+  - 本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用 STRICT；本地云端容器为 3.45.1）
   - CHEATSHEET 中其余标 ⚠ 的写法
