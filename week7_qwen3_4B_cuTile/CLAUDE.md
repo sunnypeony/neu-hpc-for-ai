@@ -49,6 +49,11 @@
     `#include`：`common.cuh`（include、`bf16`、`finish_launches()`）、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`；
     阶段 6 起还有 `attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）；
     阶段 7 起还有 `decoder_layer.cuh`（残差加法 `add_kernel` 和 Qwen3DecoderLayer 的调用序列 `launch_qwen3_decoder_layer`，由 `qwen3_decoder_layer.cu` 和 `qwen3_model.cu` 共用）
+  - ctypes 共用（阶段 8 起）：`model_lib.py`（`qwen3_model.cu` 的 ctypes 声明 `load()`、按 state_dict 名字组装权重指针并
+    分配中间缓冲区的 `forward()`），由 `run_model.py` 和 `server.py` 共用；误差度量 `runner.worst_ratio` 由 `runner.run_tests`
+    和 `test_server.py` 共用
+  - 推理服务（阶段 8 起）：`server.py`、`test_server.py`、`modal_server.py`；`modal_common.py` 另有 `compile_module()`、
+    `run_script()` 和缓存 checkpoint 的 Modal Volume（`week7-hf-cache`，挂载为 `HF_HOME`）
   - 生成器共用（阶段 6 起）：`attention_inputs.py`（padding 的 case 列表、2D/4D mask、position_ids）；阶段 7 起还有 `layer_init.py`（decoder layer 的权重初始化 `PROJ_SCALE`、`init_decoder_layer`）
 - TOL 推导（阶段 6 起每个模块必做）：在 CPU 重放中，用与测试相同的输入和权重，另算一个
   不做任何中间舍入的 fp32 参考。对每个 class_name 报告三个最坏比值：重放 vs HF、HF vs fp32、
@@ -72,8 +77,8 @@
 - 没有 KV cache 就不存在 prefill / decode 两个阶段之分，每一步都是同一个完整 forward
 - batch 中各序列长度不同时使用左 padding + attention mask；某条序列生成 eos 后，
   后续步骤用 pad 填充，不再计入结果
-- 与 HF 对比两项：每一步的 logits（数值误差在容差内），以及 HF generate(do_sample=False)
-  的生成结果（token ids 和文本）
+- 与 HF 对比两项：单次 forward 的 logits（本实现 vs HF fp32 的误差不超过 HF bf16 vs fp32
+  的 2 倍），以及 HF generate(do_sample=False, use_cache=False) 的生成结果（token ids 和文本）
 
 ## 代码风格
 - 简短、直白、可读；一行一个赋值；不加多余的防御性检查
