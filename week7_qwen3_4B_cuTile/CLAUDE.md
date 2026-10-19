@@ -21,12 +21,12 @@ This assignment only requires correctness, not performance; performance optimiza
 ## Toolchain
 - Compilation and execution both happen on Modal GPUs (there is no local GPU)
 - The Modal image, CUDA version, GPU model and compile command follow the configuration validated by the first step of Stage 2 (the vector add smoke test), recorded below in this section
-- Configuration validated by the Stage 2 smoke test (`smoke_test/`, 2026-10-18):
+- Configuration validated by the Stage 2 vector add smoke test (2026-10-18; the smoke test directory was removed in Stage 12 and can be found in the git history):
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
     pip installs `torch==2.14.1` (ships its own CUDA 13.0 runtime), `safetensors==0.8.0`, `sqlalchemy>=2.0`, `numpy`
   - CUDA version: 13.4 (image 13.4.3, nvcc V13.4.92); driver 610.57.04
   - GPU: Modal `gpu="A10"` (has been assigned both NVIDIA A10G and NVIDIA A10, both sm_86, both work)
-  - Compile command (the smoke test compiled `smoke_test/vector_add.cu`):
+  - Compile command:
     `nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
   - The `.so` is called through ctypes; the `extern "C"` wrapper functions return `cudaError_t` (0 means success)
   - `sqlite3.sqlite_version` in the image is 3.44.2 (≥ 3.37)

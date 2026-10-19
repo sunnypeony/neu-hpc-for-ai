@@ -1,4 +1,4 @@
-"""Modal image, GPU and compile settings shared by every modal_jobs/modal_<module>.py (toolchain validated by smoke_test/, see CLAUDE.md "工具链")."""
+"""Modal image, GPU and compile settings shared by every modal_jobs/modal_<module>.py (toolchain: see CLAUDE.md "Toolchain")."""
 import subprocess
 from pathlib import Path
 

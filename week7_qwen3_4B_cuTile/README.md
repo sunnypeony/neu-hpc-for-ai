@@ -144,8 +144,6 @@ run as `python -m <directory>.<file>` from this folder.
   - `benchmark.py`: times one forward and generation, this implementation against HF, on Qwen/Qwen3-4B.
   - `benchmark_results.md`: the recorded result tables.
 - `build/` (not committed): test databases, compiled `.so` files and executables.
-- `smoke_test/`: the Stage 2 toolchain smoke test (bf16 vector add: `vector_add.cu`, `run_vector_add.py`,
-  `modal_vector_add.py`). The toolchain configuration recorded in CLAUDE.md comes from it.
 - `docs/cutile/`: CUDA Tile reference material (`CHEATSHEET.md`, `API_REFERENCE.md`, full official documentation in
   `official/`, NVIDIA samples, course examples, `README.md`).
 
@@ -212,8 +210,6 @@ modal run -m modal_jobs.modal_benchmark
 ```
 Expected: runs every configuration, prints two Markdown tables, exit status 0. Timings vary from run to run; the
 recorded tables are in `benchmark/benchmark_results.md`.
-
-The toolchain smoke test can be run with `modal run smoke_test/modal_vector_add.py`.
 
 ## 5. Testing methodology
 

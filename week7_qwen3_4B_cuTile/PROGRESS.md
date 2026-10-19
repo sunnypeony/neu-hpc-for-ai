@@ -167,11 +167,11 @@ Stage 12 `week7-stage-12-report` (the originally planned Stage 11, moved back be
 - Stage 12: Superseded earlier plans (the original entries above are kept unchanged):
   - The C++ tokenizer, named as a Stage 8 task in the Stage 0 decision, moved to Stage 9 (Stage 8 decision)
   - The inference server was not switched to the C++ tokenizer, as the Stage 8 decision planned; instead the self-contained C++ program `qwen3_generate` was added and `server.py` was left unchanged (Stage 9 decision)
-  - The Stage 4 plan to delete `smoke_test/` before the final submission is superseded: `smoke_test/` is kept (Stage 11 instructions)
   - The README workflow guide, postponed to Stage 10 in an earlier decision, was written in Stage 12
   - The separate final report planned for Stage 12 (originally Stage 11) was not written; its content is in `README.md`
   - Paths and commands in the Stage 1 and Stage 2 entries (e.g. `db.py`, `python run_<module>.py <db> <lib.so>`, `<module>_test.db`) are the pre-Stage 11 layout; the current ones are in CLAUDE.md "Workflow" and `README.md`
-  - The compile command in the CLAUDE.md "Toolchain" section was changed to the restructured paths (`-Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`); the smoke test itself compiled `smoke_test/vector_add.cu`
+  - The compile command in the CLAUDE.md "Toolchain" section was changed to the restructured paths (`-Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`); the smoke test itself compiled `smoke_test/vector_add.cu` (directory removed in Stage 12; see git history)
+- Stage 12: `smoke_test/` was deleted (user decision), carrying out the original Stage 4 plan; the `modal_common.py` docstring was updated at the same time (it now points to CLAUDE.md "Toolchain"), and the CLAUDE.md "Toolchain" section keeps the validated configuration and notes that the smoke test directory can be found in the git history
 - Stage 0: PR #4 (the proposal to move CLAUDE.md to the repository root) conflicted with the convention "work only inside `week7_qwen3_4B_cuTile/`"; it was closed without merging
 
 ## Stage 2 output
