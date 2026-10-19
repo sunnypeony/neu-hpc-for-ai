@@ -19,8 +19,10 @@ CORE_TOL = 2.0 ** -3
 # Qwen3Attention: q and k are rounded to bf16 between kernels on both sides (after the projections, the norms and
 # RoPE, at different points), and a sharp softmax amplifies that. CPU replay worst ratio 2^-3.08 (1.19e-1, 2x200 case);
 # there HF and the replay deviate from the fp32 reference by similar amounts in opposite directions
-# (HF vs fp32 2^-3.56, replay vs fp32 2^-3.03). TOL = 2^-3 leaves only about 1.05x margin.
-MODULE_TOL = 2.0 ** -3
+# (HF vs fp32 2^-3.56, replay vs fp32 2^-3.03), so the error is not HF's alone and 2^-3 would leave only about 1.05x
+# margin. TOL = 2^-2 leaves about 2.1x; the wrong-implementation checks (kv head h % Hkv, no causal mask) still give
+# a smallest ratio of about 8x TOL.
+MODULE_TOL = 2.0 ** -2
 
 lib = ctypes.CDLL(sys.argv[2])
 lib.qwen3_attention_core.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 5 + [ctypes.c_float]

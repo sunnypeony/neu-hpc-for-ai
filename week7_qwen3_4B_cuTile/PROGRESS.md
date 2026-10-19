@@ -120,7 +120,7 @@
 - 阶段 5：pad 行比较策略（runner 实现，不改库里存的 HF 输出）：case 有 2D `attention_mask` 时，期望输出中 pad query 行一律视为 0，即要求 kernel 在这些行输出 0。左 padding 时 pad query 没有任何有效 key，HF 在这些行的输出没有意义；要求输出 0 而不是“不比较”，是因为下游模块中 0×NaN 仍是 NaN，pad 行一旦是 NaN 或 Inf 就会污染有效位置
 - 阶段 5：有 padding 的 case，`position_ids` 按 HF generate 处理左 padding 的方式构造：`attention_mask.long().cumsum(-1) - 1`，再把 pad 位置填 0（transformers 5.20.1 `generation/utils.py` 的 `GenerationMixin._prepare_position_ids_for_generation`）
 - 阶段 5：融合 attention kernel 的输入/输出布局为 (batch, seq_len, heads, head_dim)，即投影输出直接 view 的布局；输出正好是 HF attn_output 的布局，可直接接 o_proj，完整模块中没有任何 transpose。第一级测试由 runner 把 HF 布局 (batch, heads, seq_len, head_dim) 转过来
-- 阶段 5：attention 的 TOL：`eager_attention_forward` 和 `Qwen3Attention` 都取 2^-3。CPU 重放最坏比值：第一级 2^-3.58（8.34e-2），对不做中间舍入的 fp32 参考，HF 为 2^-3.46、重放为 2^-8.10，误差来自 HF 把分数和 softmax 概率舍入成 bf16；第二级 2^-3.08（1.19e-1，余量只有约 1.05 倍），HF 与重放对 fp32 参考的偏差相当（2^-3.56 和 2^-3.03），来源是两边都把 q、k 在 kernel 之间舍入成 bf16（投影、norm、RoPE 之后，舍入位置不同），再被尖锐的 softmax 放大。第二级 TOL 是否调整待人工决定
+- 阶段 5：attention 的 TOL：`eager_attention_forward` 取 2^-3，`Qwen3Attention` 取 2^-2。CPU 重放最坏比值：第一级 2^-3.58（8.34e-2），对不做中间舍入的 fp32 参考，HF 为 2^-3.46、重放为 2^-8.10，误差来自 HF 把分数和 softmax 概率舍入成 bf16；第二级 2^-3.08（1.19e-1，余量只有约 1.05 倍），HF 与重放对 fp32 参考的偏差相当（2^-3.56 和 2^-3.03），来源是两边都把 q、k 在 kernel 之间舍入成 bf16（投影、norm、RoPE 之后，舍入位置不同），再被尖锐的 softmax 放大。决定：第二级 TOL 改为 2^-2（余量约 2.1 倍）；改后错误实现的最小比值仍约为 8×TOL，第一级维持 2^-3
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -162,7 +162,7 @@
   - `qwen3_attention.cu`：`attention_kernel<D>`，tile Br = Bc = 64，grid = (ceil(L/64), Hq, batch)，每个 block 负责一个 (batch, 头, 64 个 query) 的块，沿 KV tile 循环做 online softmax；causal mask 用 query/key 下标在 kernel 内生成，padding 从 2D mask 读取；被屏蔽的 key 显式取 p = 0，l = 0 的行（pad query）输出 0。`qwen3_attention_core` 只调用融合 kernel；`qwen3_attention` 依次调用 3 次 linear、2 次 RMSNorm、2 次 RoPE、融合 attention、o_proj
   - `run_attention.py`：两个 `run_case`、两个 TOL，依次测两个 class_name
   - `modal_attention.py`
-- CPU 重放（kernel 数值方式）：第一级最坏比值 2^-3.58，第二级 2^-3.08，都出现在 2×200 的 case。两种错误实现的最坏比值 / TOL：kv_head 错用 `q_head % Hkv` 为 213（第一级）和 168（第二级）；去掉 causal mask 为 69 和 53
+- CPU 重放（kernel 数值方式）：第一级最坏比值 2^-3.58，第二级 2^-3.08，都出现在 2×200 的 case。两种错误实现的最坏比值 / TOL（第一级 TOL 2^-3，第二级 2^-2）：kv_head 错用 `q_head % Hkv` 为 213（第一级）和 84（第二级）；去掉 causal mask 为 69 和 27。适用 case 中的最小比值：第一级 23×TOL，第二级 7.8×TOL（kv_head 错误，小配置 1×1）
 - 2026-10-19 `modal run modal_attention.py`（A10，加入 2×200 case 后）：`eager_attention_forward` 15 / 15，最大绝对误差 1.953e-2；`Qwen3Attention` 10 / 10，最大绝对误差 9.766e-3；本地退出码 0
 
 ## 待解决

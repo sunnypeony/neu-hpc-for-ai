@@ -8,7 +8,7 @@ image = (
     modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")
     .pip_install("torch==2.14.1", "safetensors==0.8.0", "sqlalchemy>=2.0", "numpy")
     .add_local_python_source("modal_common")
-    .add_local_dir(Path(__file__).parent, "/root/week7", ignore=["**/__pycache__", "**/*.so", "docs", ".venv", "__debug__"])
+    .add_local_dir(Path(__file__).parent, "/root/week7", ignore=["**/__pycache__", "**/*.so", "docs", ".venv", "__debug__", ".DS_Store"])
 )
 GPU = "A10"
 TIMEOUT = 3600
