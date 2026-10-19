@@ -53,7 +53,9 @@
   输入构造也放 `tests/`），Modal 脚本放 `modal_jobs/modal_<module>.py`；schema 和 SQLAlchemy 模型在 `schema/`，
   推理服务在 `server/`，C++ tokenizer 和自包含程序在 `engine/`，benchmark 在 `benchmark/`；编译产物（`.so`、可执行文件）
   和生成的 `.db` 都放 `build/`（`.gitignore` 忽略，不提交）
-- 运行方式（阶段 11 起）：所有命令以 `week7_qwen3_4B_cuTile/` 为工作目录；Python 脚本一律用 `python -m <目录>.<文件名>`
+- 运行方式（阶段 11 起）：所有命令以 `week7_qwen3_4B_cuTile/` 为工作目录；运行命令前先 `mkdir -p build`
+  （`build/` 被 `.gitignore` 忽略，全新 checkout 后不存在，生成器无法创建 `build/<module>_test.db`；
+  远程由 `modal_common.compile_module` / `compile_program` 在编译前创建）；Python 脚本一律用 `python -m <目录>.<文件名>`
   运行（如 `python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so`、`modal run -m modal_jobs.modal_mlp`），
   跨目录 import 以作业根目录为起点（如 `from schema import db`、`from tests.runner import run_tests`），不修改 `sys.path`；
   `.cu` 中用 `#include "<x>.cuh"` 引用 kernel 头文件，nvcc 用 `-Ikernels` 指定目录；Modal 远程的工作目录是上传后的
