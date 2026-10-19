@@ -19,9 +19,10 @@ def run_tests(db_path, class_name, run_case, tol):
     Pad-row policy, when the case has a 2-d attention_mask (pad positions have mask 0):
     - attention classes: expected pad rows are taken as 0. Under left padding a pad query has no valid key, so HF's
       output there is meaningless; requiring 0 keeps NaN/Inf out of later modules, where 0 * NaN would still be NaN.
-    - Qwen3DecoderLayer: pad rows are not compared (after the residual and the MLP they are no longer 0, and HF's values
-      there are meaningless), but the whole output, pad rows included, must be finite: in the next layer's attention a
-      masked key has p = 0, and 0 * NaN in its v would still be NaN."""
+    - Qwen3DecoderLayer, Qwen3ForCausalLM: pad rows are not compared (after the residual and the MLP they are no longer 0,
+      and HF's values there are meaningless), but the whole output, pad rows included, must be finite: in the next layer's
+      attention a masked key has p = 0, and 0 * NaN in its v would still be NaN. A case that fails for a non-finite pad
+      row is marked "non-finite in pad rows"."""
     engine = db.connect(db_path)
     passed = 0
     total = 0
@@ -35,6 +36,7 @@ def run_tests(db_path, class_name, run_case, tol):
             expected = load_sorted(case.outputs)
             actual = run_case(module_args, load_sorted(case.module.weights), inputs)
             ok = True
+            note = ""
             max_err = torch.tensor(0.0)
             for key in expected:
                 e = expected[key].float()
@@ -45,8 +47,11 @@ def run_tests(db_path, class_name, run_case, tol):
                     continue
                 if "attention_mask" in inputs:
                     valid = inputs["attention_mask"] != 0
-                    if class_name == "Qwen3DecoderLayer":
-                        ok = ok and bool(a.isfinite().all())
+                    if class_name in ("Qwen3DecoderLayer", "Qwen3ForCausalLM"):
+                        # A NaN or Inf in a valid row fails the comparison below and shows in max_abs_err.
+                        if not a[~valid].isfinite().all():
+                            ok = False
+                            note = "  non-finite in pad rows"
                         a = a[valid]
                         e = e[valid]
                     else:
@@ -59,7 +64,7 @@ def run_tests(db_path, class_name, run_case, tol):
             overall_max_err = torch.maximum(overall_max_err, max_err)
             shapes = {name: tuple(t.shape) for name, t in inputs.items()}
             print(f"case {case.id:3d}  module {case.module_id}  args {module_args}  inputs {shapes}  "
-                  f"{'PASS' if ok else 'FAIL'}  max_abs_err {max_err.item():.3e}")
+                  f"{'PASS' if ok else 'FAIL'}  max_abs_err {max_err.item():.3e}{note}")
 
     print(f"{class_name}: passed {passed} / {total}, max_abs_err {overall_max_err.item():.3e}, tolerance {tol} * (|expected| + mean|expected|)")
     return passed == total

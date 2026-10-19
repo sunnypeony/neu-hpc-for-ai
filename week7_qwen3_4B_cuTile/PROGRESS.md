@@ -11,9 +11,9 @@
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已 merge |
 | 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已 merge |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已 merge |
-| 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) | 已提 PR |
-| 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对：随机权重的测试存数据库；真实 Qwen3-0.6B 权重的 logits 在运行时直接和 HF 对比，不存数据库 | | 未开始 |
-| 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
+| 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) | 已 merge |
+| 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已提 PR |
+| 8 | week7-stage-8-generate | 推理服务：第一项是真实 Qwen3-0.6B 权重的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
 | 9 | week7-stage-9-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
 | 10 | week7-stage-10-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
@@ -25,7 +25,7 @@
 2. 整个 Qwen3Attention 模块测试：q/k/v 投影、q_norm/k_norm、RoPE、attention、o_proj，复用阶段 2–4 的 kernel，对照 HF 的 Qwen3Attention
 
 阶段 8 `week7-stage-8-generate`：
-1. 加载真实权重：先用 Qwen3-0.6B，最后用 Qwen3-4B
+1. 加载真实权重：先用 Qwen3-0.6B，最后用 Qwen3-4B。第一项任务（在自回归生成之前）：用真实 Qwen3-0.6B 权重对单次 forward 比较 logits（运行时与 HF 直接对比，不存数据库），通过后再做生成
 2. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
 3. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
 4. batch 推理：左 padding + attention mask；某条序列生成 eos 后，后续步骤用 pad 填充，不计入结果
@@ -127,6 +127,15 @@
 - 阶段 6：pad 行策略按 class_name 选择（`runner.py`）：attention 的两个 class 沿用阶段 5 的规则（期望输出的 pad 行视为 0）；`Qwen3DecoderLayer` 不比较 pad 行的数值（经过残差和 MLP 后不再是 0，HF 在这些行的值也没有意义），但要求整个输出（含 pad 行）都是有限值，因为下一层 attention 中被屏蔽 key 的 p 是 0，而 0×NaN 仍是 NaN。只比较有效行时，`mean|expected|` 也只在有效行上计算
 - 阶段 6：Qwen3DecoderLayer 的测试中，投影权重（q/k/v/o_proj、gate/up/down_proj）在默认初始化上乘 `PROJ_SCALE = 2.5`。默认初始化下 attention 输出与残差的 RMS 之比为 0.07–0.38、MLP 为约 0.10，子层的错误会被残差淹没；乘 2.5 后各 case 为 attention 0.42–2.39、MLP 0.67–1.76
 - 阶段 6：Qwen3DecoderLayer 的 TOL = 2^-3。CPU 重放三个最坏比值：重放 vs HF 2^-4.41（4.71e-2，Qwen3-4B 2×300 case，batch 1 位置 51 第 1979 列）；HF vs fp32 2^-4.68（3.91e-2，同一 case，batch 0 位置 9 第 2078 列）；重放 vs fp32 2^-5.07（2.98e-2，Qwen3-4B 2×37 case，batch 1 位置 23 第 823 列），不超过 HF vs fp32 的 2 倍。TOL 余量约 2.7 倍
+- 阶段 7：阶段划分调整（用户决定）：阶段 7 只用随机权重测试 Qwen3ForCausalLM 的完整 forward；真实 Qwen3-0.6B 权重的 logits 对比移到阶段 8，作为阶段 8 的第一项任务，在自回归生成之前完成（先对单次 forward 比较 logits，再做生成）。理由：0.6B 的 bf16 权重约 1.2 GB，超过 SQLite 单个 blob 默认约 1 GB 的上限；schema 规定 case 引用“保存的随机权重”；教授文档把真实权重测试放在 Inference Server 一节，权重和 tokenizer 都用 Python 库加载
+- 阶段 7：Qwen3DecoderLayer 的 `add_kernel` 和调用序列移入 `decoder_layer.cuh`（`launch_qwen3_decoder_layer`），`qwen3_decoder_layer.cu` 只保留 `extern "C"` 包装；生成器共用的层初始化（`PROJ_SCALE`、`projections`、`init_decoder_layer`）移入 `layer_init.py`（重构前后生成的 `decoder_layer_test.db` 三张表逐行相同）
+- 阶段 7：`qwen3_model.cu` 的层循环写在 C++ 中；各层权重每类一个“设备指针的 host 数组”（11 个数组，ctypes 传 `c_void_p * num_layers`）；embedding 写入 `hidden_a`，各层在 `hidden_a` / `hidden_b` 间交替读写，decoder layer 的中间缓冲区各层复用，最后的 norm 输出写入 `normed`；`tie_word_embeddings=True` 时 Python 端把 embedding 的指针同时作为 lm_head 权重传入
+- 阶段 7：embedding 查表 `embedding_kernel`：grid = (tokens, ceil(hidden / 256))，每个 block 以标量读 `ids[t]`（[E✓:add] 的标量全局内存读），再用块形状 (1, 256) 的 `partition_view` 以 `load_masked(id, db)` 取出第 id 行（partition view mapping 下块坐标 (id, db) 即第 id 行、第 db 个 256 列）。没有用 13.4 才加入且未验证过的 `gather_scatter_view`
+- 阶段 7：测试库 `class_name='Qwen3ForCausalLM'`；输入 `input_ids`、`position_ids`、2D `attention_mask`（生成器直接把这三个传给 HF，`position_ids` 由 `attention_inputs.position_ids_for` 构造），pad 位置为随机 token id；期望输出只存 `logits`（bf16，与 HF 返回的相同）。权重按 HF state_dict 的名字存储，tie 时不存 `lm_head.weight`。`module_arg` 沿用阶段 6 的参数名（去掉只属于单个 Qwen3DecoderLayer 的 `layer_idx`），新增 `vocab_size`、`num_hidden_layers`、`tie_word_embeddings`
+- 阶段 7：HF 构造 Qwen3ForCausalLM 时的初始化（std 0.02、norm 权重全 1）被覆盖：embed_tokens（即 tied lm_head）和最后的 norm 为 `randn`；每层投影先 `reset_parameters()`（PyTorch 默认初始化，即阶段 6 直接构造 Qwen3DecoderLayer 时的初始化），再调用 `layer_init.init_decoder_layer`（4 个 norm 为 randn、投影乘 `PROJ_SCALE`）；另外 v_proj、o_proj 再乘 `ATTN_SCALE = 1.2`。原因：残差逐层增大，只用阶段 6 的初始化时第 1、2 层 attention 输出与残差的 RMS 之比低到 0.21（长序列）；整体加大 `PROJ_SCALE` 反而更低（MLP 输出比 attention 增长更快：3.0 → 0.18，5.0 → 0.12）。q_proj、k_proj 不影响 attention 输出大小（后面有 q_norm、k_norm），所以只乘 v_proj、o_proj
+- 阶段 7：pad 行策略：`Qwen3ForCausalLM` 与 `Qwen3DecoderLayer` 相同（不比较 pad 行数值，但整个输出必须有限）；pad 行出现非有限值而判 FAIL 时，该 case 的输出行末尾注明 `non-finite in pad rows`
+- 阶段 7：Qwen3ForCausalLM 的 TOL = 2^-2。CPU 重放三个最坏比值：重放 vs HF 2^-3.10（1.16e-1，小配置 2×200 case，batch 0 位置 136 第 76 列）；HF vs fp32 2^-3.33（9.92e-2，同一 case，batch 1 位置 148 第 200 列）；重放 vs fp32 2^-3.82（7.08e-2，小配置 2×300 case，batch 1 位置 226 第 408 列），不超过 HF vs fp32 的 2 倍。2^-3 只有约 1.08 倍余量，按阶段 5 的先例取 2^-2（余量约 2.2 倍）
+- 阶段 7：错误实现“position_ids 用 0..L-1（忽略左 padding）”测不出来，且不可能用数值容差测出：它只把每行有效 token 的位置整体平移一个常数（该行的 pad 数），而 RoPE 下 attention 分数只依赖 q、k 的位置差，pad key 又被屏蔽，所以与正确实现在数学上等价（fp64 重放中两者在有效行上最大相差 1.2e-4，|logit| 最大约 147），差别只来自舍入
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -181,6 +190,20 @@
   - `modal_decoder_layer.py`
 - 错误实现检查（CPU 重放，误差比值 / TOL，15 个 case 都适用）：post_attention_layernorm 误用 input_layernorm 的权重，最小 15.8×TOL（小配置 1×1），最大 48.7×TOL；第二个残差加层输入 x，最小 10.3×TOL（小配置 1×1），最大 23.1×TOL
 - 2026-10-19 `modal run modal_decoder_layer.py`（A10）：15 / 15 通过，最大绝对误差 1.250e-1（|y| 在 16–32 区间时的 1 个 bf16 ulp），与 CPU 重放的最大绝对误差相同；本地退出码 0
+
+## 阶段 7 产出
+- 阶段 6 遗留项：PROGRESS.md 中阶段 6 改为已 merge；阶段划分调整（见“重要决定”）；`runner.py` 在 pad 行非有限而判 FAIL 时注明原因；`qwen3_decoder_layer.cu`、`attention.cuh`、`mlp.cuh` 中没有找到顶格书写的语句（语句行都缩进 4 个空格，续行与左括号对齐），未改动
+- 重构：`decoder_layer.cuh`、`layer_init.py`（见“重要决定”）。重构后重新生成五个测试库，2026-10-19 在 Modal（A10）上重跑：MLP 16 / 16（最大绝对误差 3.906e-3）、RMSNorm 22 / 22（6.250e-2）、RoPE 8 / 8（3.125e-2）、`eager_attention_forward` 15 / 15（1.953e-2）、`Qwen3Attention` 10 / 10（9.766e-3）、`Qwen3DecoderLayer` 15 / 15（1.250e-1），本地退出码均为 0，与阶段 6 merge 时相同
+- Qwen3ForCausalLM 四件套：
+  - `generate_model_test.py`：2 个 module，都是 3 层、vocab_size 1000、`tie_word_embeddings=True`、eps 1e-6：Qwen3-0.6B 的维度（hidden 1024、intermediate 3072、16/8 头、head_dim 128、rope_theta 1e6）和小配置（hidden 200、intermediate 328、4/2 头、head_dim 64、rope_theta 1e4）。每个 module 5 个 case（`attention_inputs.MASKS`）。共 10 个 case；`model_test.db` 为 103,665,664 字节（约 99 MiB），权重每个 module 只存一份
+  - `qwen3_model.cu`：`embedding_kernel`；`qwen3_model` 依次调用 embedding、num_layers 次 `launch_qwen3_decoder_layer`、RMSNorm（最后的 norm）、linear（lm_head）
+  - `run_model.py`：TOL = 2^-2
+  - `modal_model.py`
+- 各层 sublayer 与残差的 RMS 之比（CPU 重放，只算有效行，5 个 case 的范围）：
+  - 0.6B 维度：第 0 层 attention 0.64–2.76、MLP 0.72–1.65；第 1 层 0.38–0.87、0.41–0.78；第 2 层 0.38–0.61、0.35–0.57
+  - 小配置：第 0 层 attention 0.60–3.18、MLP 0.36–1.69；第 1 层 0.45–0.94、0.35–0.76；第 2 层 0.38–0.64、0.49–0.63
+- 错误实现检查（CPU 重放，误差比值 / TOL）：所有层都用第 0 层的权重，10 个 case 中最小 11.9×TOL（小配置 1×1），最大 21.2×TOL；漏掉最后的 norm，最小 69.5×TOL（0.6B 维度 1×1），最大 194×TOL；position_ids 用 0..L-1（只适用于有 padding 的 6 个 case），0.3–0.5×TOL，测不出（原因见“重要决定”）
+- 2026-10-19 `modal run modal_model.py`（A10）：10 / 10 通过，最大绝对误差 2.500（|logit| 在 128–256 区间时 bf16 ulp 为 1），CPU 重放的最大绝对误差为 2.688；本地退出码 0
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
