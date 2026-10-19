@@ -59,15 +59,22 @@ class Server:
         return model_lib.forward(self.lib, self.config, self.weights, input_ids.cuda(), position_ids.cuda(), attention_mask.cuda())
 
     def generate(self, prompts, max_new_tokens):
+        """Encode the prompts, generate, decode. Returns the new token ids (batch, steps) and the texts (each cut after its
+        first eos)."""
+        input_ids, attention_mask = self.encode(prompts)
+        new_tokens = self.generate_ids(input_ids, attention_mask, max_new_tokens, self.eos_token_ids)
+        texts = [self.tokenizer.decode(until_eos(row, self.eos_token_ids), skip_special_tokens=True) for row in new_tokens.tolist()]
+        return new_tokens, texts
+
+    def generate_ids(self, input_ids, attention_mask, max_new_tokens, eos_token_ids):
         """Greedy generation as HF generate(do_sample=False) does it: position ids from the left-padded attention_mask;
         every step appends one token, a 1 to the mask and last position + 1; a finished sequence gets pad tokens; stop when
-        every sequence has produced an eos or after max_new_tokens. Returns the new token ids (batch, steps) and the texts
-        (each cut after its first eos)."""
-        input_ids, attention_mask = self.encode(prompts)
+        every sequence has produced one of eos_token_ids (none: never) or after max_new_tokens. Returns the new token ids
+        (batch, steps)."""
         position_ids = position_ids_for(attention_mask)
         prompt_len = input_ids.shape[1]
-        eos = torch.tensor(self.eos_token_ids)
-        finished = torch.zeros(len(prompts), dtype=torch.bool)
+        eos = torch.tensor(eos_token_ids, dtype=torch.long)
+        finished = torch.zeros(input_ids.shape[0], dtype=torch.bool)
         for _ in range(max_new_tokens):
             logits = self.forward(input_ids, attention_mask, position_ids)
             next_tokens = logits[:, -1].argmax(-1).cpu()
@@ -78,9 +85,7 @@ class Server:
             finished = finished | torch.isin(next_tokens, eos)
             if finished.all():
                 break
-        new_tokens = input_ids[:, prompt_len:]
-        texts = [self.tokenizer.decode(until_eos(row, self.eos_token_ids), skip_special_tokens=True) for row in new_tokens.tolist()]
-        return new_tokens, texts
+        return input_ids[:, prompt_len:]
 
 
 if __name__ == "__main__":
