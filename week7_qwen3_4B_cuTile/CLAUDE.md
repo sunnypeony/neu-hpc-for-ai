@@ -41,12 +41,18 @@
 - 共用文件（阶段 3 起）：
   - `run_<module>.py` 只包含 TOL（及推导注释）、ctypes 声明和 `run_case()`，最后调用 `runner.run_tests`
     并用 `sys.exit` 传出结果（一个文件可以依次测多个 class_name，如 attention 的两级测试）；
-    读库、比对（含形状检查、pad 行策略）、逐 case 输出和汇总都在 `runner.py` 中
+    读库、比对（含形状检查、按 class_name 选择的 pad 行策略）、逐 case 输出和汇总都在 `runner.py` 中
   - `modal_<module>.py` 只定义 app 并调用 `modal_common.compile_and_run("<module>")`，远程函数返回测试的退出码，
     本地入口 `raise SystemExit(...)`，所以本地 `modal run` 的退出码就是测试结果；
     镜像、GPU、timeout、nvcc 命令都在 `modal_common.py` 中
   - kernel 共用（阶段 5 起）：tile 代码不能跨编译单元调用，可复用的 kernel 放在头文件中，由各 `qwen3_<module>.cu`
-    `#include`：`common.cuh`（include、`bf16`、`finish_launches()`）、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`
+    `#include`：`common.cuh`（include、`bf16`、`finish_launches()`）、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`；
+    阶段 6 起还有 `attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）
+- TOL 推导（阶段 6 起每个模块必做）：在 CPU 重放中，用与测试相同的输入和权重，另算一个
+  不做任何中间舍入的 fp32 参考。对每个 class_name 报告三个最坏比值：重放 vs HF、HF vs fp32、
+  重放 vs fp32，并写明最坏比值出现在哪个 case、哪个位置。TOL 依据“重放 vs HF”的最坏比值确定。
+  如果“重放 vs fp32”超过“HF vs fp32”的 2 倍，先查明原因，再定 TOL。
+  三个比值写进交接报告和 PROGRESS.md。分析脚本不提交。
 
 ## 硬性要求
 - 所有模型计算在 CUDA Tile kernel 中完成，不得调用 torch/cuBLAS 做模型计算
