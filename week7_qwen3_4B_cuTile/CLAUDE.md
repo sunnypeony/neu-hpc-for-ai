@@ -47,7 +47,9 @@
     镜像、GPU、timeout、nvcc 命令都在 `modal_common.py` 中
   - kernel 共用（阶段 5 起）：tile 代码不能跨编译单元调用，可复用的 kernel 放在头文件中，由各 `qwen3_<module>.cu`
     `#include`：`common.cuh`（include、`bf16`、`finish_launches()`）、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`；
-    阶段 6 起还有 `attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）
+    阶段 6 起还有 `attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）；
+    阶段 7 起还有 `decoder_layer.cuh`（残差加法 `add_kernel` 和 Qwen3DecoderLayer 的调用序列 `launch_qwen3_decoder_layer`，由 `qwen3_decoder_layer.cu` 和 `qwen3_model.cu` 共用）
+  - 生成器共用（阶段 6 起）：`attention_inputs.py`（padding 的 case 列表、2D/4D mask、position_ids）；阶段 7 起还有 `layer_init.py`（decoder layer 的权重初始化 `PROJ_SCALE`、`init_decoder_layer`）
 - TOL 推导（阶段 6 起每个模块必做）：在 CPU 重放中，用与测试相同的输入和权重，另算一个
   不做任何中间舍入的 fp32 参考。对每个 class_name 报告三个最坏比值：重放 vs HF、HF vs fp32、
   重放 vs fp32，并写明最坏比值出现在哪个 case、哪个位置。TOL 依据“重放 vs HF”的最坏比值确定。

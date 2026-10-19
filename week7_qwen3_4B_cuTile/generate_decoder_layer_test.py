@@ -13,6 +13,7 @@ from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3Rot
 
 import db
 from attention_inputs import MASKS, additive_mask, padding_mask, position_ids_for, scale_pad
+from layer_init import init_decoder_layer
 
 # Qwen3-4B; Qwen3-0.6B (from its config.json); a small configuration with hidden_size != q heads * head_dim, groups = 2,
 # and hidden_size and intermediate_size not multiples of the tiles.
@@ -27,10 +28,6 @@ MODULE_ARGS = [
 # Every scalar the layer computation uses besides the sizes above (all layers global attention, default RoPE).
 COMMON_MODULE_ARGS = {"rms_norm_eps": 1e-6, "hidden_act": "silu", "attention_bias": False, "use_sliding_window": False,
                       "use_cache": False, "layer_idx": 0}
-# The projection weights are scaled up from the default init so that the attention and MLP outputs are not small next to
-# the residual (RMS ratio sublayer / residual between 0.42 and 2.4 in every case); otherwise a sublayer error would hide
-# under the tolerance.
-PROJ_SCALE = 2.5
 
 torch.manual_seed(0)
 engine = db.connect(sys.argv[1])
@@ -42,15 +39,7 @@ with Session(engine) as session:
         config_args = {name: value for name, value in args.items() if name != "layer_idx"}
         config = Qwen3Config(**config_args, attn_implementation="eager")
         layer = Qwen3DecoderLayer(config, layer_idx=args["layer_idx"])
-        # Random norm weights instead of the default all-ones, so that each norm's own weight is tested.
-        layer.input_layernorm.weight.data = torch.randn(args["hidden_size"])
-        layer.post_attention_layernorm.weight.data = torch.randn(args["hidden_size"])
-        layer.self_attn.q_norm.weight.data = torch.randn(args["head_dim"])
-        layer.self_attn.k_norm.weight.data = torch.randn(args["head_dim"])
-        projections = [layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj, layer.self_attn.o_proj,
-                       layer.mlp.gate_proj, layer.mlp.up_proj, layer.mlp.down_proj]
-        for projection in projections:
-            projection.weight.data *= PROJ_SCALE
+        init_decoder_layer(layer)
         layer = layer.to(torch.bfloat16)
         rope = Qwen3RotaryEmbedding(config)
 
