@@ -15,7 +15,7 @@
 | 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已 merge |
 | 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已 merge |
 | 9 | week7-stage-9-tokenizer | C++ tokenizer 与自包含的生成程序：选用现成的 C++ tokenizer 库，用 HF tokenizer 校验 token ids；新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`，`server.py` 保持不变（任务明细见下） | [#15](https://github.com/sunnypeony/neu-hpc-for-ai/pull/15) | 已 merge |
-| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) | 已提 PR |
+| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) | 已 merge |
 | 11 | week7-stage-11-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
