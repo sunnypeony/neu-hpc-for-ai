@@ -156,7 +156,7 @@ uploaded with the folder.
 
 Environment:
 ```
-pip install -r requirements.txt          # in a session behind an HTTPS proxy: pip install 'modal[api-proxy-support]'
+pip install -r requirements.txt
 modal setup                              # log in to Modal (or set MODAL_TOKEN_ID / MODAL_TOKEN_SECRET)
 mkdir -p build                           # build/ is gitignored and missing after a fresh checkout
 python -m schema.check_db                # expected: prints "ok"
@@ -171,8 +171,8 @@ python -m tests.generate_attention_test build/attention_test.db
 python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
 python -m tests.generate_model_test build/model_test.db
 ```
-Expected: each prints `wrote ... modules ... cases to build/<module>_test.db`. `decoder_layer_test.db` is 251,506,688
-bytes and `model_test.db` 103,665,664 bytes.
+Expected: each prints `wrote ... modules ... cases to build/<module>_test.db`. `decoder_layer_test.db` is about 252 MB
+and `model_test.db` about 104 MB.
 
 Single-module tests (compile `modules/qwen3_<module>.cu` and run `tests/run_<module>.py` on an A10):
 ```
@@ -284,20 +284,23 @@ Databases, compiled artifacts and weights are never committed.
 
 ## 7. Results
 
-Single-module tests (Modal A10, 2026-10-19, last rerun in Stage 11):
+Single-module tests (Modal A10, 2026-10-19, last rerun in Stage 11). The TOL applies to
+`|actual - expected| / (|expected| + mean|expected|)` (`runner.worst_ratio`). "Worst ratio (CPU replay vs HF)" is the
+worst value of that ratio between the CPU replay of the kernel's numerics and HF, the number from which TOL was
+derived. The GPU test passes a case when the ratio is ≤ TOL for every element, and every case passes; the runner does
+not print the ratio on the GPU (RoPE was measured once on the GPU and matched the CPU replay). Max abs error is for
+reference only and is not compared with TOL directly: for example logits have large magnitudes, so the max absolute
+error can exceed TOL while the ratio stays within TOL. The worst-case analysis behind each TOL is in PROGRESS.md.
 
-| Module / class_name | Cases | Passed | Max abs error | TOL |
-|---|---|---|---|---|
-| Qwen3MLP | 16 | 16 | 3.906e-3 | 2^-5 |
-| Qwen3RMSNorm | 22 | 22 | 6.250e-2 | 2^-6 |
-| Qwen3RotaryEmbedding | 8 | 8 | 3.125e-2 | 2^-5 |
-| eager_attention_forward (fused kernel) | 15 | 15 | 1.953e-2 | 2^-3 |
-| Qwen3Attention | 10 | 10 | 9.766e-3 | 2^-2 |
-| Qwen3DecoderLayer | 15 | 15 | 1.250e-1 | 2^-3 |
-| Qwen3ForCausalLM | 10 | 10 | 2.625 | 2^-2 |
-
-The TOL applies to `|actual - expected| / (|expected| + mean|expected|)`. The worst-case analysis behind each TOL is in
-PROGRESS.md.
+| Module / class_name | Cases | Passed | Worst ratio (CPU replay vs HF) | Max abs error | TOL |
+|---|---|---|---|---|---|
+| Qwen3MLP | 16 | 16 | ≈ 2^-5.5 | 3.906e-3 | 2^-5 |
+| Qwen3RMSNorm | 22 | 22 | 2^-7.11 | 6.250e-2 | 2^-6 |
+| Qwen3RotaryEmbedding | 8 | 8 | 2^-6.24 | 3.125e-2 | 2^-5 |
+| eager_attention_forward (fused kernel) | 15 | 15 | 2^-3.58 | 1.953e-2 | 2^-3 |
+| Qwen3Attention | 10 | 10 | 2^-3.08 | 9.766e-3 | 2^-2 |
+| Qwen3DecoderLayer | 15 | 15 | 2^-4.41 | 1.250e-1 | 2^-3 |
+| Qwen3ForCausalLM | 10 | 10 | 2^-3.10 | 2.625 | 2^-2 |
 
 End-to-end (Modal A10):
 
@@ -369,7 +372,7 @@ format); `PROGRESS.md` is the stage log with the important decisions and recorde
 |---|---|---|
 | 0 | Setup: CUDA Tile reference material, project skeleton | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) |
 | 1 | Schema | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) |
-| 2 | Toolchain smoke test, Qwen3MLP | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) |
+| 2 | Toolchain smoke test, Qwen3MLP (smoke test removed in Stage 12) | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) |
 | 3 | Qwen3RMSNorm | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) |
 | 4 | Rotary embedding | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) |
 | 5 | Fused attention, Qwen3Attention | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) |
