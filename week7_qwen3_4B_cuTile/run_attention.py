@@ -13,10 +13,13 @@ from runner import run_tests
 # Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)); expected pad-query rows are 0 (runner.py).
 # HF rounds the scores, the softmax probabilities and the output to bf16 separately; the CUDA side keeps scores, the
 # online softmax and the PV accumulation in fp32 and rounds once. Replaying the CUDA numerics on CPU over all cases:
-# eager_attention_forward worst ratio 2^-3.75 (7.45e-2, at seq_len 300); TOL = 2^-3 leaves about 1.7x margin.
+# eager_attention_forward worst ratio 2^-3.58 (8.34e-2, 2x200 case); against an unrounded fp32 reference HF is at
+# 2^-3.46 and the replay at 2^-8.10, so the error is HF's. TOL = 2^-3 leaves about 1.5x margin.
 CORE_TOL = 2.0 ** -3
-# Qwen3Attention adds the projection, norm and RoPE roundings on both sides; CPU replay worst ratio 2^-3.79 (7.25e-2,
-# at seq_len 300). TOL = 2^-3 leaves about 1.7x margin.
+# Qwen3Attention: q and k are rounded to bf16 between kernels on both sides (after the projections, the norms and
+# RoPE, at different points), and a sharp softmax amplifies that. CPU replay worst ratio 2^-3.08 (1.19e-1, 2x200 case);
+# there HF and the replay deviate from the fp32 reference by similar amounts in opposite directions
+# (HF vs fp32 2^-3.56, replay vs fp32 2^-3.03). TOL = 2^-3 leaves only about 1.05x margin.
 MODULE_TOL = 2.0 ** -3
 
 lib = ctypes.CDLL(sys.argv[2])

@@ -25,8 +25,9 @@ MODULE_ARGS = [
 # Every scalar the module computation uses besides the sizes above (all layers global attention, default RoPE).
 COMMON_MODULE_ARGS = {"rms_norm_eps": 1e-6, "attention_bias": False, "use_sliding_window": False, "layer_idx": 0}
 # (seq_len, valid length of each row) for every module; rows are left padded up to seq_len.
-# A single token; no padding; different valid lengths including 1; seq_len 300 > 4 KV tiles of 64 and not a multiple of 64.
-MASKS = [(1, [1]), (37, [37, 37]), (19, [19, 7, 1]), (300, [300, 251])]
+# A single token; no padding; different valid lengths including 1; seq_len 300 > 4 KV tiles of 64 and not a multiple of 64;
+# 140 pad tokens, so the first two KV tiles of the short row are all padding (online softmax starts on fully masked tiles).
+MASKS = [(1, [1]), (37, [37, 37]), (19, [19, 7, 1]), (300, [300, 251]), (200, [200, 60])]
 # Pad positions of k and v (of hidden_states for Qwen3Attention) are scaled up, so a missing padding mask shows clearly.
 PAD_SCALE = 100.0
 
