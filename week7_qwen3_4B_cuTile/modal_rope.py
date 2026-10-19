@@ -5,16 +5,16 @@ Run from week7_qwen3_4B_cuTile/ after `python generate_rope_test.py rope_test.db
 """
 import modal
 
-from modal_common import GPU, compile_and_run, image
+from modal_common import GPU, TIMEOUT, compile_and_run, image
 
 app = modal.App("week7-qwen3-rope", image=image)
 
 
-@app.function(gpu=GPU, timeout=1200)
+@app.function(gpu=GPU, timeout=TIMEOUT)
 def run():
-    compile_and_run("rope")
+    return compile_and_run("rope")
 
 
 @app.local_entrypoint()
 def main():
-    run.remote()
+    raise SystemExit(run.remote())

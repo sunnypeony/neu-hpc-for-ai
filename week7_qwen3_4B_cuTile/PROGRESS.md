@@ -9,8 +9,8 @@
 | 1 | week7-stage-1-schema | `db.py`：SQLite schema + SQLAlchemy 模型，所有模块共用 | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) | 已 merge |
 | 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已 merge |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已 merge |
-| 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已提 PR |
-| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 未开始 |
+| 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已 merge |
+| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已提 PR |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对：随机权重的测试存数据库；真实 Qwen3-0.6B 权重的 logits 在运行时直接和 HF 对比，不存数据库 | | 未开始 |
 | 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
@@ -108,6 +108,19 @@
 - 阶段 4：RoPE 测试对象为 `Qwen3RotaryEmbedding` + `apply_rotary_pos_emb` 的组合：输入 q (batch, heads, seq, head_dim)、k (batch, kv_heads, seq, head_dim)、position_ids (batch, seq) int64，输出 `0` = 旋转后的 q、`1` = 旋转后的 k。module 记为 `Qwen3RotaryEmbedding`，weights 为空 bundle（inv_freq 是 non-persistent buffer），`module_arg` 存 `head_dim`、`rope_theta`。只支持默认 RoPE 类型
 - 阶段 4：RoPE 接口 `qwen3_rope(x, positions, out, tokens, heads, head_dim, theta)`，一次处理一个张量（q、k 各调用一次）；kernel 布局为连续的 (batch, seq, heads, head_dim)，即 view + q_norm/k_norm 之后、transpose 之前的布局，阶段 5 可直接接 RMSNorm 的输出。runner 负责 HF 布局与 kernel 布局之间的转换
 - 阶段 4：RoPE 的 TOL = 2^-5（CPU 重放最坏比值 2^-6.24 = 1.33e-2，GPU 实测相同）
+- 阶段 4（补记）：RoPE 没有持久化状态（`inv_freq` 是 `persistent=False` 的 buffer，不在 `state_dict()` 中），所以 RoPE 的 weight bundle 为空，属设计如此
+- 实现上的固定前提（所有模块）：所有层都是全局 attention，不实现 sliding window（`use_sliding_window=False`）；`attention_bias=False`（投影没有 bias）；只支持默认 RoPE（`rope_type='default'`，无 `rope_scaling`）
+- README 的通用工作流指南推迟到阶段 10 再写
+- 阶段 5：测试库中同一 case 的输入/输出键顺序每次不同，原因在读取端：库里 safetensors 头部的顺序是确定的，但 `safetensors.torch.load` 返回的 dict 按哈希顺序排列，每个进程不同。`runner.load_sorted()` 读取后按名字排序（输入、输出、权重都用它），比对逻辑不变
+- 阶段 5：`runner.run_tests` 改为返回是否全部通过（不再自己 `sys.exit`），`run_<module>.py` 用 `sys.exit` 传出；`compile_and_run` 返回 runner 的退出码，`modal_<module>.py` 的本地入口 `raise SystemExit(run.remote())`，远程函数 `timeout=3600`（`modal_common.TIMEOUT`）。故意调小 TOL 验证过本地退出码为 1
+- 阶段 5：`modal_common.py` 的 `add_local_dir` 忽略列表加入 `.venv` 和 `__debug__`；不改用 `.gitignore`，因为它排除了必须上传的 `.db`
+- 阶段 5：可复用的 kernel 抽成头文件（`common.cuh`、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`），`qwen3_mlp.cu`、`qwen3_rmsnorm.cu`、`qwen3_rope.cu`、`qwen3_attention.cu` 通过 `#include` 复用；常量加模块前缀（`LINEAR_BM`、`RMSNORM_BR`、`ROPE_BH` 等）避免同一编译单元内重名
+- 阶段 5：attention 两级测试在同一个 `attention_test.db` 和 `qwen3_attention.cu` 中：`eager_attention_forward`（只测融合 kernel，输入键为 HF 参数名 `query`、`key`、`value`，以及 2D `attention_mask`）和 `Qwen3Attention`（输入 `hidden_states`、`position_ids`、2D `attention_mask`；`position_embeddings` 和 4D mask 由生成器在调用 HF 前构造，不存）。期望输出只存 `0`（attn_output）
+- 阶段 5：只支持左 padding。生成器传给 HF 的 4D additive mask 由 2D `attention_mask` 和 causal 规则构造：允许的位置为 0，其余为 bf16 的最小值（与 `transformers.masking_utils.eager_mask` 相同）
+- 阶段 5：pad 行比较策略（runner 实现，不改库里存的 HF 输出）：case 有 2D `attention_mask` 时，期望输出中 pad query 行一律视为 0，即要求 kernel 在这些行输出 0。左 padding 时 pad query 没有任何有效 key，HF 在这些行的输出没有意义；要求输出 0 而不是“不比较”，是因为下游模块中 0×NaN 仍是 NaN，pad 行一旦是 NaN 或 Inf 就会污染有效位置
+- 阶段 5：有 padding 的 case，`position_ids` 按 HF generate 处理左 padding 的方式构造：`attention_mask.long().cumsum(-1) - 1`，再把 pad 位置填 0（transformers 5.20.1 `generation/utils.py` 的 `GenerationMixin._prepare_position_ids_for_generation`）
+- 阶段 5：融合 attention kernel 的输入/输出布局为 (batch, seq_len, heads, head_dim)，即投影输出直接 view 的布局；输出正好是 HF attn_output 的布局，可直接接 o_proj，完整模块中没有任何 transpose。第一级测试由 runner 把 HF 布局 (batch, heads, seq_len, head_dim) 转过来
+- 阶段 5：attention 的 TOL：`eager_attention_forward` 取 2^-3，`Qwen3Attention` 取 2^-2。CPU 重放最坏比值：第一级 2^-3.58（8.34e-2），对不做中间舍入的 fp32 参考，HF 为 2^-3.46、重放为 2^-8.10，误差来自 HF 把分数和 softmax 概率舍入成 bf16；第二级 2^-3.08（1.19e-1，余量只有约 1.05 倍），HF 与重放对 fp32 参考的偏差相当（2^-3.56 和 2^-3.03），来源是两边都把 q、k 在 kernel 之间舍入成 bf16（投影、norm、RoPE 之后，舍入位置不同），再被尖锐的 softmax 放大。决定：第二级 TOL 改为 2^-2（余量约 2.1 倍）；改后错误实现的最小比值仍约为 8×TOL，第一级维持 2^-3
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -140,6 +153,17 @@
   - `modal_rope.py`
 - CPU 重放：最坏比值 2^-6.24（case 4，3×33，最坏元素 1.325e-2 在起始位置 17 的那一行；起始 40927 的行为 1.320e-2，几乎相同；1×1 位置 40000 的 case 为 2^-6.60）。误差主要来自 HF 把 cos/sin 舍入成 bf16。把 rope_theta 换成另一个 module 的值（1e6 ↔ 1e4）时，各 case 的比值为 1.62–4.53，远超 TOL
 - 2026-10-18 `modal run modal_rope.py`（A10）：8 / 8 通过，最大绝对误差 3.125e-2；GPU 输出与 CPU fp32 重放只有约 0.02% 的元素相差 1 个 bf16 ulp（集中在大位置的 case）
+
+## 阶段 5 产出
+- 阶段 4 遗留项：见“重要决定”中阶段 4（补记）与阶段 5 的前三条。重新生成三个测试库后在 Modal 上重跑：MLP 16 / 16、RMSNorm 22 / 22、RoPE 8 / 8，本地 `modal run` 退出码均为 0
+- kernel 头文件：`common.cuh`、`linear.cuh`（原 `qwen3_mlp.cu` 的 `linear_kernel`）、`rmsnorm.cuh`、`rope.cuh`（原 `.cu` 中的 kernel 原样移入，加 `launch_*` 函数）
+- Qwen3Attention 四件套：
+  - `generate_attention_test.py`：第一级 3 个 module (Hq, Hkv, head_dim) = (32, 8, 128)、(16, 8, 128)、(4, 4, 64)；第二级 2 个 module：Qwen3-4B（hidden 2560、32/8 头、head_dim 128、rope_theta 1e6）和小配置（hidden 200、4/2 头、head_dim 64、rope_theta 1e4，hidden ≠ Hq×head_dim、groups=2），q_norm / k_norm 权重为 `randn`。每个 module 5 个 case（seq_len, 各行有效长度）：(1, [1])、(37, [37, 37])、(19, [19, 7, 1])、(300, [300, 251])、(200, [200, 60])；最后一个 case 的短行有 140 个 pad，前两个 KV tile 全是 pad，覆盖 online softmax 从整块被屏蔽的 tile 开始的路径。pad 位置的 k、v（第二级为 hidden_states）乘 100。共 25 个 case
+  - `qwen3_attention.cu`：`attention_kernel<D>`，tile Br = Bc = 64，grid = (ceil(L/64), Hq, batch)，每个 block 负责一个 (batch, 头, 64 个 query) 的块，沿 KV tile 循环做 online softmax；causal mask 用 query/key 下标在 kernel 内生成，padding 从 2D mask 读取；被屏蔽的 key 显式取 p = 0，l = 0 的行（pad query）输出 0。`qwen3_attention_core` 只调用融合 kernel；`qwen3_attention` 依次调用 3 次 linear、2 次 RMSNorm、2 次 RoPE、融合 attention、o_proj
+  - `run_attention.py`：两个 `run_case`、两个 TOL，依次测两个 class_name
+  - `modal_attention.py`
+- CPU 重放（kernel 数值方式）：第一级最坏比值 2^-3.58，第二级 2^-3.08，都出现在 2×200 的 case。两种错误实现的最坏比值 / TOL（第一级 TOL 2^-3，第二级 2^-2）：kv_head 错用 `q_head % Hkv` 为 213（第一级）和 84（第二级）；去掉 causal mask 为 69 和 27。适用 case 中的最小比值：第一级 23×TOL，第二级 7.8×TOL（kv_head 错误，小配置 1×1）
+- 2026-10-19 `modal run modal_attention.py`（A10，加入 2×200 case 后）：`eager_attention_forward` 15 / 15，最大绝对误差 1.953e-2；`Qwen3Attention` 10 / 10，最大绝对误差 9.766e-3；本地退出码 0
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
