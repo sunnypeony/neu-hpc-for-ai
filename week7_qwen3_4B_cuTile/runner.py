@@ -16,9 +16,12 @@ def run_tests(db_path, class_name, run_case, tol):
     """Call run_case(module_args, weights, inputs) on every test case of class_name and compare each output with
     |actual - expected| <= tol * (|expected| + mean|expected|). An output whose shape differs from the expected one fails
     (broadcasting would otherwise compare it). Prints one line per case and a summary; returns True iff all pass.
-    Pad-row policy: when the case has a 2-d attention_mask, expected rows at pad positions (mask 0) are taken as 0.
-    Under left padding a pad query has no valid key, so HF's output there is meaningless; requiring 0 rather than
-    skipping those rows keeps NaN/Inf out of later modules, where 0 * NaN would still be NaN."""
+    Pad-row policy, when the case has a 2-d attention_mask (pad positions have mask 0):
+    - attention classes: expected pad rows are taken as 0. Under left padding a pad query has no valid key, so HF's
+      output there is meaningless; requiring 0 keeps NaN/Inf out of later modules, where 0 * NaN would still be NaN.
+    - Qwen3DecoderLayer: pad rows are not compared (after the residual and the MLP they are no longer 0, and HF's values
+      there are meaningless), but the whole output, pad rows included, must be finite: in the next layer's attention a
+      masked key has p = 0, and 0 * NaN in its v would still be NaN."""
     engine = db.connect(db_path)
     passed = 0
     total = 0
@@ -35,13 +38,19 @@ def run_tests(db_path, class_name, run_case, tol):
             max_err = torch.tensor(0.0)
             for key in expected:
                 e = expected[key].float()
-                if "attention_mask" in inputs:
-                    e[inputs["attention_mask"] == 0] = 0.0
                 a = actual[key].float()
                 if a.shape != e.shape:
                     print(f"case {case.id:3d}  output {key} has shape {tuple(a.shape)}, expected {tuple(e.shape)}")
                     ok = False
                     continue
+                if "attention_mask" in inputs:
+                    valid = inputs["attention_mask"] != 0
+                    if class_name == "Qwen3DecoderLayer":
+                        ok = ok and bool(a.isfinite().all())
+                        a = a[valid]
+                        e = e[valid]
+                    else:
+                        e[~valid] = 0.0
                 err = (a - e).abs()
                 ok = ok and bool((err <= tol * (e.abs() + e.abs().mean())).all())
                 max_err = torch.maximum(max_err, err.max())
