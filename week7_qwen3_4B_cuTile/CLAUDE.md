@@ -38,6 +38,8 @@
     `cargo build --release`，得到静态库 `libtokenizers_c.a`；程序通过 `tokenizer.h` 使用其 C API（`include/tokenizers_c.h`）
   - nlohmann/json v3.11.3 的单头文件 `json.hpp`（GitHub release），放在 `/opt/nlohmann/nlohmann/json.hpp`
   - 可执行程序运行时不依赖 Python（静态链接 tokenizer 库）
+- benchmark（阶段 10 起）只有 `modal_benchmark.py` 使用 Modal `gpu="A100-80GB"`（sm_80，与 `-arch=sm_80` 一致）；
+  其他模块测试和端到端测试仍用 `modal_common.GPU`（A10）
 - 在云端会话（经 HTTPS 代理）里使用 modal 客户端需要 `pip install 'modal[api-proxy-support]'`
 
 ## 工作流（每个模块都按这个流程）
