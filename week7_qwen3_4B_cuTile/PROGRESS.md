@@ -15,12 +15,13 @@
 | 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已 merge |
 | 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已 merge |
 | 9 | week7-stage-9-tokenizer | C++ tokenizer 与自包含的生成程序：选用现成的 C++ tokenizer 库，用 HF tokenizer 校验 token ids；新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`，`server.py` 保持不变（任务明细见下） | [#15](https://github.com/sunnypeony/neu-hpc-for-ai/pull/15) | 已 merge |
-| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) | 已提 PR |
-| 11 | week7-stage-11-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
+| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) | 已 merge |
+| 11 | week7-stage-11-restructure | 目录重构：文件按角色移入子目录（schema/、kernels/、modules/、tests/、modal_jobs/、server/、engine/、benchmark/，编译产物和数据库在 build/），只改路径引用，不改计算逻辑、文件名和测试内容；重新生成所有测试库并在 Modal 上重跑全部回归测试 | [#17](https://github.com/sunnypeony/neu-hpc-for-ai/pull/17) | 已提 PR |
+| 12 | week7-stage-12-report | README 工作流指南和最终报告（原计划的阶段 11，顺延；任务明细见下） | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
 
-### 阶段 5、8–11 任务明细
+### 阶段 5、8–10、12 任务明细
 阶段 5 `week7-stage-5-attention`（两级测试）：
 1. flash attention kernel 单独测试：对照 HF 的 `eager_attention_forward`，覆盖 GQA、causal mask、padding mask 和不同 batch / 序列长度
 2. 整个 Qwen3Attention 模块测试：q/k/v 投影、q_norm/k_norm、RoPE、attention、o_proj，复用阶段 2–4 的 kernel，对照 HF 的 Qwen3Attention
@@ -42,7 +43,7 @@
 3. 生成耗时：随机 prompt，长度 128，batch ∈ {1, 4, 16}，固定 32 个新 token，两边禁用 eos；本实现 `Server.generate_ids`，HF `generate(use_cache=False)`；报告总耗时和 tokens/s
 4. 每个配置预热 1 次、测 3 次取中位数，计时前后设备同步；结果表写入 `benchmark_results.md`
 
-阶段 11 `week7-stage-11-report`：
+阶段 12 `week7-stage-12-report`（原计划的阶段 11，因阶段 11 改为目录重构而顺延）：
 1. 编写 `week7_qwen3_4B_cuTile/README.md` 工作流指南：环境与 Modal 配置、生成测试数据、编译、运行单模块测试、端到端生成、benchmark 的具体命令
 2. 编写最终报告：整体架构、各 kernel 的设计（尤其是融合 flash attention）、正确性结果（各模块误差、生成结果与 HF 是否一致）、阶段 10 的性能结果与分析、已知局限
 
@@ -157,6 +158,11 @@
 - 阶段 10：benchmark 只在 `modal_benchmark.py` 中使用 A100-80GB（sm_80），其他测试仍用 A10（CLAUDE.md“工具链”）
 - 阶段 10：为了用随机 token ids 生成并禁用 eos，`Server.generate` 拆出 `generate_ids(input_ids, attention_mask, max_new_tokens, eos_token_ids)`（eos 列表为空时不提前停止）；`generate` 的行为不变（重跑 0.6B 的 D、E：比值 1.205、E 4 / 4）。HF 一侧把 `generation_config.eos_token_id` 设为 None，并用 `do_sample=False`（checkpoint 的 generation_config 默认 `do_sample=True`）
 - 阶段 10：计时口径：本实现的 forward 计时包含 `Server.forward` 内的输入拷贝到 GPU 和中间缓冲区分配（生成时每一步都是如此）；HF 的 forward 输入预先放在 GPU 上，`model(input_ids)` 按默认设置（`use_cache=True`，会建 DynamicCache）。两边都计算所有位置的 logits
+- 阶段 11：阶段计划调整（用户决定）：阶段 11 改为目录重构，原阶段 11（README 和最终报告）顺延为阶段 12
+- 阶段 11：目录结构（文件名都不变，用 `git mv` 移动）：`schema/`（schema.sql、db.py、check_db.py）、`kernels/`（全部 .cuh，含 `model.cuh`）、`modules/`（qwen3_<module>.cu）、`tests/`（生成器、run_<module>.py、runner.py、attention_inputs.py、layer_init.py）、`modal_jobs/`（全部 modal_*.py，含 modal_benchmark.py）、`server/`（server.py、test_server.py，以及 model_lib.py 和 test_inputs.py）、`engine/`（qwen3_generate.cu、qwen3_tokenize.cpp、tokenizer.h、test_generate.py）、`benchmark/`（benchmark.py、benchmark_results.md）、`build/`（.so、可执行文件、.db；`week7_qwen3_4B_cuTile/.gitignore` 原有的 `build/`、`*.db`、`*.so` 规则已覆盖，未修改）。目标结构没有列出的文件：`model.cuh` 放 `kernels/`（所有 .cuh）；`model_lib.py`（qwen3_model.cu 的 ctypes 绑定，推理服务的一部分，`tests/run_model.py` 也用）和 `test_inputs.py`（端到端测试的 prompt 和 HF 参考模型）放 `server/`；`test_generate.py`（C++ 程序的端到端测试）放 `engine/`；`check_db.py`（schema 的检查）放 `schema/`；`requirements.txt` 留在作业根目录；`docs/`、`smoke_test/` 不动
+- 阶段 11：Python 统一以作业根目录为 import 起点：脚本一律在 `week7_qwen3_4B_cuTile/` 下用 `python -m <目录>.<文件名>` 运行，跨目录 import 写成 `from schema import db`、`from tests.runner import run_tests`、`from server.server import Server`，不修改 `sys.path`（原 `modal_generate.py` 中的 `sys.path.insert` 已去掉）。每个 Python 目录加空的 `__init__.py`，使其成为普通包：命名空间包的优先级低于site-packages 中同名的普通包（如某些库附带的 `tests`），普通包按 sys.path 顺序取当前目录的那个
+- 阶段 11：Modal 脚本用 `modal run -m modal_jobs.modal_<module>` 运行；`modal_common.py` 仍只上传 `week7_qwen3_4B_cuTile/`（到 `WORKDIR` = `/root/week7`），并用 `image.workdir(WORKDIR)` 把它设为远程函数的工作目录，远程进程的 `sys.path[0]` 即为 `WORKDIR`，所以远程 import 方式与本地相同（不再需要 `add_local_python_source("modal_common")`）。nvcc 加 `-Ikernels`，编译 `modules/qwen3_<module>.cu` / `engine/<x>`，产物写到 `WORKDIR/build/`（原来写 `/tmp/`）；数据库路径为 `WORKDIR/build/<module>_test.db`
+- 阶段 11：在 CPU 上重新生成的 HF 期望输出在不同机器之间不保证逐位相同：输入和权重逐字节一致，但少数元素可能相差 1 个 bf16 ulp（推测与生成机器的 CPU 指令集导致的 matmul 实现不同有关，未验证）。因此重新生成数据库后，最大绝对误差的末位可能变化（阶段 8 的 `model_test.db` 也出现过 2.500 → 2.625）。回归比较应使用同一份数据库；判断是否通过以 TOL 为准
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -257,6 +263,22 @@
 - 2026-10-19 `modal run modal_benchmark.py`（NVIDIA A100-SXM4-80GB，HF `sdpa`），本地退出码 0。摘要：
   - 单次 forward：本实现比 HF 慢 4.6×（1×128）到 45×（16×2048）；序列越长、batch 越大差距越大。本实现耗时大致与 token 数成正比，seq_len 2048 时还要加上 attention 的平方项（1×2048 为 4.29 s，1×512 为 0.73 s）；HF 在小输入时约 45 ms，受固定开销限制
   - 生成 32 个 token（prompt 128，两边都不用 KV cache）：本实现 4.3 / 5.5 / 6.2 tokens/s（batch 1 / 4 / 16），HF 23.2 / 93.4 / 137.0 tokens/s；耗时比 5.4× / 16.9× / 21.9×
+
+## 阶段 11 产出
+- 阶段 10 遗留项：PROGRESS.md 中阶段 10 改为已 merge
+- 目录重构（见“重要决定”）：先用一个只含 `git mv` 的提交移动文件，再在下一个提交中修改路径引用（import、docstring 中的运行方式、
+  `modal_common.py`、CLAUDE.md）。计算逻辑、kernel、TOL、测试内容都未修改
+- 测试库：用新路径重新生成全部 6 个库（`python -m tests.generate_<module>_test build/<module>_test.db`，本地 CPU）；
+  同时用重构前的代码（`origin/week7_qwen3_4B_cuTile` 的工作树）在同一台机器上生成一份，三张表逐行比较：6 个库全部相同。
+  `decoder_layer_test.db` 251,506,688 字节、`model_test.db` 103,665,664 字节，与阶段 6、7 记录的大小相同
+- 2026-10-19 在 Modal 上重跑（A10；benchmark 为 A100-80GB），本地退出码均为 0，结果与之前的记录完全一致：
+  - 单模块：MLP 16 / 16（最大绝对误差 3.906e-3）、RMSNorm 22 / 22（6.250e-2）、RoPE 8 / 8（3.125e-2）、`eager_attention_forward` 15 / 15（1.953e-2）、
+    `Qwen3Attention` 10 / 10（9.766e-3）、`Qwen3DecoderLayer` 15 / 15（1.250e-1）、`Qwen3ForCausalLM` 10 / 10（2.625）
+  - `modal_server`：0.6B D 本实现 vs fp32 3.180e-1、HF bf16 vs fp32 2.639e-1、比值 1.205，E 4 / 4；4B D 1.846e-1、2.212e-1、比值 0.835，E 4 / 4；
+    峰值显存与阶段 8 相同
+  - `modal_generate`：0.6B 与 4B 都是 F 13 / 13、G 4 / 4
+  - `--prompt "北京是中国的"`：`qwen3_generate` 与 `server.py` 的生成文本逐字相同（0.6B、4B 各一次）
+  - benchmark（`modal run -m modal_jobs.modal_benchmark`，NVIDIA A100-SXM4-80GB）：9 个 forward 配置和 3 个生成配置全部跑完，退出码 0；计时数字不要求一致，未写入 `benchmark_results.md`
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）

@@ -26,51 +26,65 @@
     pip 安装 `torch==2.14.1`（自带 CUDA 13.0 运行时）、`safetensors==0.8.0`、`sqlalchemy>=2.0`、`numpy`
   - CUDA 版本：13.4（镜像 13.4.3，nvcc V13.4.92）；驱动 610.57.04
   - GPU：Modal `gpu="A10"`（实际分到过 NVIDIA A10G 和 NVIDIA A10，都是 sm_86，都能运行）
-  - 编译命令：`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC <x>.cu -o lib<x>.so`
+  - 编译命令（冒烟测试为 `smoke_test/vector_add.cu`）：
+    `nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
   - `.so` 通过 ctypes 调用；`extern "C"` 包装函数返回 `cudaError_t`（0 表示成功）
   - 镜像中 `sqlite3.sqlite_version` 为 3.44.2（≥ 3.37）
-- 可执行程序（阶段 9 起：`qwen3_generate.cu`、`qwen3_tokenize.cpp`）的编译命令（`modal_common.compile_program`）：
-  `nvcc --enable-tile -std=c++20 -arch=sm_80 <x> -o <x 去掉扩展名> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
+- 可执行程序（阶段 9 起：`engine/qwen3_generate.cu`、`engine/qwen3_tokenize.cpp`）的编译命令（`modal_jobs/modal_common.compile_program`）：
+  `nvcc --enable-tile -std=c++20 -arch=sm_80 -Ikernels engine/<x> -o build/<x 去掉扩展名> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
   -L/opt/tokenizers-cpp/rust/target/release -ltokenizers_c -ldl -lpthread -lm`
-- C++ tokenizer 和 JSON 库在 Modal 镜像构建时按固定版本获取（`modal_common.py`），不提交进仓库：
+- C++ tokenizer 和 JSON 库在 Modal 镜像构建时按固定版本获取（`modal_jobs/modal_common.py`），不提交进仓库：
   - mlc-ai/tokenizers-cpp，commit `c586c52f93f7b060753bd2388eb96a105cb7374d`，克隆到 `/opt/tokenizers-cpp`；
     用 rustup 安装的 Rust 1.97.0 在 `rust/` 中 `cargo generate-lockfile`、`cargo update -p tokenizers --precise 0.21.4`、
-    `cargo build --release`，得到静态库 `libtokenizers_c.a`；程序通过 `tokenizer.h` 使用其 C API（`include/tokenizers_c.h`）
+    `cargo build --release`，得到静态库 `libtokenizers_c.a`；程序通过 `engine/tokenizer.h` 使用其 C API（`include/tokenizers_c.h`）
   - nlohmann/json v3.11.3 的单头文件 `json.hpp`（GitHub release），放在 `/opt/nlohmann/nlohmann/json.hpp`
   - 可执行程序运行时不依赖 Python（静态链接 tokenizer 库）
-- benchmark（阶段 10 起）只有 `modal_benchmark.py` 使用 Modal `gpu="A100-80GB"`（sm_80，与 `-arch=sm_80` 一致）；
+- benchmark（阶段 10 起）只有 `modal_jobs/modal_benchmark.py` 使用 Modal `gpu="A100-80GB"`（sm_80，与 `-arch=sm_80` 一致）；
   其他模块测试和端到端测试仍用 `modal_common.GPU`（A10）
 - 在云端会话（经 HTTPS 代理）里使用 modal 客户端需要 `pip install 'modal[api-proxy-support]'`
 
 ## 工作流（每个模块都按这个流程）
-1. generate_<module>_test.py：随机权重跑 HF 模块，按 schema 写入 SQLite
-2. qwen3_<module>.cu：CUDA Tile C++ 实现，编译成共享库
-3. run_<module>.py：调用共享库，和数据库中的期望输出比对
-4. modal_<module>.py：在 Modal GPU 上编译并运行测试
+1. `tests/generate_<module>_test.py`：随机权重跑 HF 模块，按 schema 写入 SQLite（`build/<module>_test.db`）
+2. `modules/qwen3_<module>.cu`：CUDA Tile C++ 实现，编译成共享库（`build/libqwen3_<module>.so`）
+3. `tests/run_<module>.py`：调用共享库，和数据库中的期望输出比对
+4. `modal_jobs/modal_<module>.py`：在 Modal GPU 上编译并运行测试
+- 目录（阶段 11 起）：新模块的各文件分别放在：可复用的 kernel 和调用序列放 `kernels/<module>.cuh`，`extern "C"` 包装放
+  `modules/qwen3_<module>.cu`，生成器和 runner 放 `tests/`（`generate_<module>_test.py`、`run_<module>.py`，生成器共用的
+  输入构造也放 `tests/`），Modal 脚本放 `modal_jobs/modal_<module>.py`；schema 和 SQLAlchemy 模型在 `schema/`，
+  推理服务在 `server/`，C++ tokenizer 和自包含程序在 `engine/`，benchmark 在 `benchmark/`；编译产物（`.so`、可执行文件）
+  和生成的 `.db` 都放 `build/`（`.gitignore` 忽略，不提交）
+- 运行方式（阶段 11 起）：所有命令以 `week7_qwen3_4B_cuTile/` 为工作目录；运行命令前先 `mkdir -p build`
+  （`build/` 被 `.gitignore` 忽略，全新 checkout 后不存在，生成器无法创建 `build/<module>_test.db`；
+  远程由 `modal_common.compile_module` / `compile_program` 在编译前创建）；Python 脚本一律用 `python -m <目录>.<文件名>`
+  运行（如 `python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so`、`modal run -m modal_jobs.modal_mlp`），
+  跨目录 import 以作业根目录为起点（如 `from schema import db`、`from tests.runner import run_tests`），不修改 `sys.path`；
+  `.cu` 中用 `#include "<x>.cuh"` 引用 kernel 头文件，nvcc 用 `-Ikernels` 指定目录；Modal 远程的工作目录是上传后的
+  `week7_qwen3_4B_cuTile/`（`modal_common.WORKDIR`），远程的编译产物也放在其中的 `build/`
 - schema 和 SQLAlchemy 模型由阶段 1 产出，所有模块共用，不为单个模块另建表
 - Qwen3MLP 是第一个实现的模块；之后的模块以 MLP 的四个文件为结构模板，尽量复用代码
 - 共用文件（阶段 3 起）：
-  - `run_<module>.py` 只包含 TOL（及推导注释）、ctypes 声明和 `run_case()`，最后调用 `runner.run_tests`
+  - `tests/run_<module>.py` 只包含 TOL（及推导注释）、ctypes 声明和 `run_case()`，最后调用 `runner.run_tests`
     并用 `sys.exit` 传出结果（一个文件可以依次测多个 class_name，如 attention 的两级测试）；
-    读库、比对（含形状检查、按 class_name 选择的 pad 行策略）、逐 case 输出和汇总都在 `runner.py` 中
-  - `modal_<module>.py` 只定义 app 并调用 `modal_common.compile_and_run("<module>")`，远程函数返回测试的退出码，
+    读库、比对（含形状检查、按 class_name 选择的 pad 行策略）、逐 case 输出和汇总都在 `tests/runner.py` 中
+  - `modal_jobs/modal_<module>.py` 只定义 app 并调用 `modal_common.compile_and_run("<module>")`，远程函数返回测试的退出码，
     本地入口 `raise SystemExit(...)`，所以本地 `modal run` 的退出码就是测试结果；
-    镜像、GPU、timeout、nvcc 命令都在 `modal_common.py` 中
-  - kernel 共用（阶段 5 起）：tile 代码不能跨编译单元调用，可复用的 kernel 放在头文件中，由各 `qwen3_<module>.cu`
-    `#include`：`common.cuh`（include、`bf16`、`finish_launches()`）、`linear.cuh`、`rmsnorm.cuh`、`rope.cuh`；
-    阶段 6 起还有 `attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）；
-    阶段 7 起还有 `decoder_layer.cuh`（残差加法 `add_kernel` 和 Qwen3DecoderLayer 的调用序列 `launch_qwen3_decoder_layer`，由 `qwen3_decoder_layer.cu` 和 `qwen3_model.cu` 共用）
-  - ctypes 共用（阶段 8 起）：`model_lib.py`（`qwen3_model.cu` 的 ctypes 声明 `load()`、按 state_dict 名字组装权重指针并
-    分配中间缓冲区的 `forward()`），由 `run_model.py` 和 `server.py` 共用；误差度量 `runner.worst_ratio` 由 `runner.run_tests`
-    和 `test_server.py` 共用
-  - 推理服务（阶段 8 起）：`server.py`、`test_server.py`、`modal_server.py`；`modal_common.py` 另有 `compile_module()`、
+    镜像、GPU、timeout、nvcc 命令都在 `modal_jobs/modal_common.py` 中
+  - kernel 共用（阶段 5 起）：tile 代码不能跨编译单元调用，可复用的 kernel 放在 `kernels/` 的头文件中，由各 `modules/qwen3_<module>.cu`
+    `#include`：`kernels/common.cuh`（include、`bf16`、`finish_launches()`）、`kernels/linear.cuh`、`kernels/rmsnorm.cuh`、`kernels/rope.cuh`；
+    阶段 6 起还有 `kernels/attention.cuh`（融合 attention kernel 和 Qwen3Attention 的调用序列）、`kernels/mlp.cuh`（`gate_up_silu_kernel` 和 Qwen3MLP 的调用序列）；
+    阶段 7 起还有 `kernels/decoder_layer.cuh`（残差加法 `add_kernel` 和 Qwen3DecoderLayer 的调用序列 `launch_qwen3_decoder_layer`，由 `modules/qwen3_decoder_layer.cu` 和 `modules/qwen3_model.cu` 共用）
+  - ctypes 共用（阶段 8 起）：`server/model_lib.py`（`modules/qwen3_model.cu` 的 ctypes 声明 `load()`、按 state_dict 名字组装权重指针并
+    分配中间缓冲区的 `forward()`），由 `tests/run_model.py` 和 `server/server.py` 共用；误差度量 `runner.worst_ratio` 由 `runner.run_tests`
+    和 `server/test_server.py` 共用
+  - 推理服务（阶段 8 起）：`server/server.py`、`server/test_server.py`、`modal_jobs/modal_server.py`；`modal_jobs/modal_common.py` 另有 `compile_module()`、
     `run_script()` 和缓存 checkpoint 的 Modal Volume（`week7-hf-cache`，挂载为 `HF_HOME`）
-  - 自包含 C++ 程序（阶段 9 起）：`model.cuh`（`embedding_kernel` 和 Qwen3ForCausalLM 的调用序列 `launch_qwen3_model`，
-    由 `qwen3_model.cu` 和 `qwen3_generate.cu` 共用；`qwen3_model.cu` 只保留 `extern "C"` 包装）、`tokenizer.h`（tokenizer
-    的加载、encode、decode，由 `qwen3_generate.cu` 和 `qwen3_tokenize.cpp` 共用）、`qwen3_generate.cu`、`qwen3_tokenize.cpp`、
-    `test_generate.py`、`modal_generate.py`；`test_inputs.py`（测试 prompt、`MAX_NEW_TOKENS`、HF 参考模型）由 `test_server.py`
-    和 `test_generate.py` 共用；`modal_common.py` 另有 `compile_program()`
-  - 生成器共用（阶段 6 起）：`attention_inputs.py`（padding 的 case 列表、2D/4D mask、position_ids）；阶段 7 起还有 `layer_init.py`（decoder layer 的权重初始化 `PROJ_SCALE`、`init_decoder_layer`）
+  - 自包含 C++ 程序（阶段 9 起）：`kernels/model.cuh`（`embedding_kernel` 和 Qwen3ForCausalLM 的调用序列 `launch_qwen3_model`，
+    由 `modules/qwen3_model.cu` 和 `engine/qwen3_generate.cu` 共用；`modules/qwen3_model.cu` 只保留 `extern "C"` 包装）、`engine/tokenizer.h`（tokenizer
+    的加载、encode、decode，由 `engine/qwen3_generate.cu` 和 `engine/qwen3_tokenize.cpp` 共用）、`engine/qwen3_generate.cu`、`engine/qwen3_tokenize.cpp`、
+    `engine/test_generate.py`、`modal_jobs/modal_generate.py`；`server/test_inputs.py`（测试 prompt、`MAX_NEW_TOKENS`、HF 参考模型）由 `server/test_server.py`
+    和 `engine/test_generate.py` 共用；`modal_jobs/modal_common.py` 另有 `compile_program()`
+  - benchmark（阶段 10 起）：`benchmark/benchmark.py`、`benchmark/benchmark_results.md`、`modal_jobs/modal_benchmark.py`
+  - 生成器共用（阶段 6 起）：`tests/attention_inputs.py`（padding 的 case 列表、2D/4D mask、position_ids）；阶段 7 起还有 `tests/layer_init.py`（decoder layer 的权重初始化 `PROJ_SCALE`、`init_decoder_layer`）
 - TOL 推导（阶段 6 起每个模块必做）：在 CPU 重放中，用与测试相同的输入和权重，另算一个
   不做任何中间舍入的 fp32 参考。对每个 class_name 报告三个最坏比值：重放 vs HF、HF vs fp32、
   重放 vs fp32，并写明最坏比值出现在哪个 case、哪个位置。TOL 依据“重放 vs HF”的最坏比值确定。
@@ -91,7 +105,7 @@
   取最后一个位置的 logits，用 greedy（argmax）选出下一个 token，拼到序列末尾；
   直到遇到 eos 或达到 max_new_tokens
 - 没有 KV cache 就不存在 prefill / decode 两个阶段之分，每一步都是同一个完整 forward
-- `qwen3_generate` 是自包含的 C++ 推理程序，`server.py` 是 Python 推理服务，两者的生成流程相同
+- `qwen3_generate`（`engine/qwen3_generate.cu`）是自包含的 C++ 推理程序，`server/server.py` 是 Python 推理服务，两者的生成流程相同
 - batch 中各序列长度不同时使用左 padding + attention mask；某条序列生成 eos 后，
   后续步骤用 pad 填充，不再计入结果
 - 与 HF 对比两项：单次 forward 的 logits（本实现 vs HF fp32 的误差不超过 HF bf16 vs fp32
@@ -108,7 +122,8 @@
   （例如 `week7-stage-2-mlp`）
 - PR 的目标分支（base）必须是 `week7_qwen3_4B_cuTile`，不得指向仓库默认分支
 - 不得直接推送到 `week7_qwen3_4B_cuTile` 或仓库默认分支
-- 不提交大文件：模型权重、生成的 .db 数据库、编译产物（.so）都加入 .gitignore
+- 不提交大文件：模型权重、生成的 .db 数据库、编译产物（.so）都加入 .gitignore（`week7_qwen3_4B_cuTile/.gitignore`；
+  .db 和编译产物放在 `build/`）
 
 ## 进度记录
 - 每个阶段结束时更新 `week7_qwen3_4B_cuTile/PROGRESS.md`：
