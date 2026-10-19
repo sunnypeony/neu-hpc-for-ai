@@ -12,27 +12,31 @@
 | 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已 merge |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已 merge |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) | 已 merge |
-| 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已提 PR |
-| 8 | week7-stage-8-generate | 推理服务：第一项是真实 Qwen3-0.6B 权重的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
-| 9 | week7-stage-9-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
-| 10 | week7-stage-10-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
+| 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已 merge |
+| 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已提 PR |
+| 9 | week7-stage-9-tokenizer | C++ tokenizer：选用现成的 C++ tokenizer 库并接入，用 HF tokenizer 校验 token ids，然后让推理服务改用 C++ tokenizer（任务明细见下） | | 未开始 |
+| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
+| 11 | week7-stage-11-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
 
-### 阶段 5、8–10 任务明细
+### 阶段 5、8–11 任务明细
 阶段 5 `week7-stage-5-attention`（两级测试）：
 1. flash attention kernel 单独测试：对照 HF 的 `eager_attention_forward`，覆盖 GQA、causal mask、padding mask 和不同 batch / 序列长度
 2. 整个 Qwen3Attention 模块测试：q/k/v 投影、q_norm/k_norm、RoPE、attention、o_proj，复用阶段 2–4 的 kernel，对照 HF 的 Qwen3Attention
 
 阶段 8 `week7-stage-8-generate`：
-1. 加载真实权重：先用 Qwen3-0.6B，最后用 Qwen3-4B。第一项任务（在自回归生成之前）：用真实 Qwen3-0.6B 权重对单次 forward 比较 logits（运行时与 HF 直接对比，不存数据库），通过后再做生成
-2. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
-3. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
-4. batch 推理：左 padding + attention mask；某条序列生成 eos 后，后续步骤用 pad 填充，不计入结果
-5. 自回归 greedy 生成：不用 KV cache，每生成一个 token 都把完整序列重新跑一遍 forward，取最后位置的 logits 做 argmax，拼到序列末尾，直到 eos 或 max_new_tokens
-6. 与 HF 对比：每一步的 logits（在容差内），以及 `generate(do_sample=False)` 的 token ids 和文本
+1. 加载真实权重和 tokenizer（Python 库）：先用 Qwen3-0.6B，最后用 Qwen3-4B。第一项任务（在自回归生成之前）：对单次 forward 比较 logits（运行时与 HF 直接对比，不存数据库），通过后再做生成
+2. batch 推理：左 padding + attention mask；某条序列生成 eos 后，后续步骤用 pad 填充，不计入结果
+3. 自回归 greedy 生成：不用 KV cache，每生成一个 token 都把完整序列重新跑一遍 forward，取最后位置的 logits 做 argmax，拼到序列末尾，直到 eos 或 max_new_tokens
+4. 与 HF 对比：单次 forward 的 logits（本实现 vs HF fp32 不超过 HF bf16 vs fp32 的 2 倍），以及 `generate(do_sample=False, use_cache=False)` 的 token ids 和文本
 
-阶段 9 `week7-stage-9-benchmark`：
+阶段 9 `week7-stage-9-tokenizer`：
+1. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
+2. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
+3. 推理服务改用 C++ tokenizer，重跑阶段 8 的测试
+
+阶段 10 `week7-stage-10-benchmark`：
 1. 在 Modal GPU 上，对多组 batch size × 序列长度（prompt 长度和 max_new_tokens）测量本实现与 HF 的性能
 2. 指标：单次 forward 延迟、端到端生成耗时、吞吐（tokens/s）、显存占用
 3. HF 基线（同一 GPU、同一 dtype，注明 attention 实现方式）：
@@ -40,9 +44,9 @@
    - 端到端生成耗时：HF 分别用 `use_cache=True` 和 `use_cache=False` 各测一次（本实现不用 KV cache），报告中分开呈现
 4. 结果写入表格和图表，记录 GPU 型号、CUDA 版本、dtype 等测试条件
 
-阶段 10 `week7-stage-10-report`：
+阶段 11 `week7-stage-11-report`：
 1. 编写 `week7_qwen3_4B_cuTile/README.md` 工作流指南：环境与 Modal 配置、生成测试数据、编译、运行单模块测试、端到端生成、benchmark 的具体命令
-2. 编写最终报告：整体架构、各 kernel 的设计（尤其是融合 flash attention）、正确性结果（各模块误差、生成结果与 HF 是否一致）、阶段 9 的性能结果与分析、已知局限
+2. 编写最终报告：整体架构、各 kernel 的设计（尤其是融合 flash attention）、正确性结果（各模块误差、生成结果与 HF 是否一致）、阶段 10 的性能结果与分析、已知局限
 
 ## 阶段 0 产出
 - `docs/cutile/`：CUDA Tile 参考资料
@@ -136,6 +140,15 @@
 - 阶段 7：pad 行策略：`Qwen3ForCausalLM` 与 `Qwen3DecoderLayer` 相同（不比较 pad 行数值，但整个输出必须有限）；pad 行出现非有限值而判 FAIL 时，该 case 的输出行末尾注明 `non-finite in pad rows`
 - 阶段 7：Qwen3ForCausalLM 的 TOL = 2^-2。CPU 重放三个最坏比值：重放 vs HF 2^-3.10（1.16e-1，小配置 2×200 case，batch 0 位置 136 第 76 列）；HF vs fp32 2^-3.33（9.92e-2，同一 case，batch 1 位置 148 第 200 列）；重放 vs fp32 2^-3.82（7.08e-2，小配置 2×300 case，batch 1 位置 226 第 408 列），不超过 HF vs fp32 的 2 倍。2^-3 只有约 1.08 倍余量，按阶段 5 的先例取 2^-2（余量约 2.2 倍）
 - 阶段 7：错误实现“position_ids 用 0..L-1（忽略左 padding）”测不出来，且不可能用数值容差测出：它只把每行有效 token 的位置整体平移一个常数（该行的 pad 数），而 RoPE 下 attention 分数只依赖 q、k 的位置差，pad key 又被屏蔽，所以与正确实现在数学上等价（fp64 重放中两者在有效行上最大相差 1.2e-4，|logit| 最大约 147），差别只来自舍入
+- 阶段 7（补记）：position_ids 用 0..L-1 的写法在 RoPE 下与正确实现等价（只差舍入），因此不作为错误实现
+- 阶段 8：阶段划分调整（用户决定）：C++ tokenizer 从阶段 8 移出，单独成为阶段 9，原阶段 9（benchmark）、10（report）顺延为 10、11。理由：教授文档要求用 Python 库加载 tokenizer，作业要求用 C++ tokenizer。阶段 8 先用 Python tokenizer 打通端到端推理；阶段 9 接入 C++ tokenizer，用 HF tokenizer 校验 token ids，然后让推理服务改用 C++ tokenizer
+- 阶段 8：真实权重的 logits 判定方法（不做 CPU 重放推导 TOL）：同一组输入（input_ids、attention_mask、position_ids）跑本实现、HF bf16（eager）、HF fp32（eager），只比较有效行，用 `runner.worst_ratio`（`max |a − e| / (|e| + mean|e|)`，mean 只在有效行上算）求两个最坏比值：本实现 vs fp32、HF bf16 vs fp32；判定为前者不超过后者的 2 倍。误差度量抽成 `runner.worst_ratio`，`run_tests` 也改用它（判定不变）
+- 阶段 8：生成对比时 HF 用 `generate(do_sample=False, use_cache=False)`：HF 也每步重算完整序列，与本实现的算法一致。HF 一侧用 bf16（eager），与本实现的权重 dtype 相同；判定为每条序列到第一个 eos（含）为止的 token ids 完全一致，eos 之后不比较
+- 阶段 8：本实现的生成与 HF generate（transformers 5.20.1 `generation/utils.py`）保持一致：position_ids 由左 padding 的 attention_mask 按 `cumsum − 1`、pad 位置填 0 构造（894–916 行）；每步 attention_mask 末尾补 1（1277–1282 行），position_ids 末尾补“最后一个 + 1”（1265–1276 行）；已结束的序列下一个 token 换成 pad（3263–3264 行），pad 位置的 mask 仍补 1、仍参与后续 forward；全部序列结束或达到 max_new_tokens 时停止。eos 取 `generation_config.json` 的 `[151645, 151643]`，pad 取 151643（`<|endoftext|>`，同时也是 eos 之一）
+- 阶段 8：`do_sample=False` 时 `generation_config.json` 中的 temperature 0.6、top_k 20、top_p 0.95 不会改变 logits：这些 warper 只在 `do_sample=True` 时加入（`_get_logits_processor`，1583–1610 行）；repetition_penalty 等其他处理器的设置都为 None。实测 logits processor 列表为空，`output_logits` 与 `output_scores` 逐位相同。因此两边都不需要另外关掉
+- 阶段 8：checkpoint 固定 revision：Qwen/Qwen3-0.6B `c1899de289a04d12100db370d81485cdf75e47ca`，Qwen/Qwen3-4B `1cfa9a7208912126459214e8b04321603b3df60c`（`server.REVISIONS`）；`snapshot_download` 下载到 Modal Volume `week7-hf-cache`。计算参数从 `config.json` 读取（键名与 `module_arg` 相同，`model_lib.forward` 直接使用）
+- 阶段 8：权重用 `safetensors.torch.load_file(..., device="cuda")` 按 state_dict 名字放到 GPU；`tie_word_embeddings=True` 时 lm_head 用 `model.embed_tokens.weight` 的指针。Qwen3-0.6B 的 `model.safetensors` 里另有一份 `lm_head.weight`（与 embed_tokens 逐位相同，HF 加载时同样被 tie 掉），不使用；Qwen3-4B 的 checkpoint 里没有 `lm_head.weight`
+- 阶段 8：`qwen3_model.cu` 的 ctypes 声明和权重指针组装移入 `model_lib.py`，由 `run_model.py` 和 `server.py` 共用；`modal_common.py` 拆出 `compile_module()`、`run_script()`，镜像加装 `transformers==5.20.1`、设置 `HF_HOME`，加 Modal Volume。HF 模型在 CPU 上加载后 `.cuda()`（`device_map="cuda"` 需要另装 accelerate）
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -204,6 +217,18 @@
   - 小配置：第 0 层 attention 0.60–3.18、MLP 0.36–1.69；第 1 层 0.45–0.94、0.35–0.76；第 2 层 0.38–0.64、0.49–0.63
 - 错误实现检查（CPU 重放，误差比值 / TOL）：所有层都用第 0 层的权重，10 个 case 中最小 11.9×TOL（小配置 1×1），最大 21.2×TOL；漏掉最后的 norm，最小 69.5×TOL（0.6B 维度 1×1），最大 194×TOL；position_ids 用 0..L-1（只适用于有 padding 的 6 个 case），0.3–0.5×TOL，测不出（原因见“重要决定”）
 - 2026-10-19 `modal run modal_model.py`（A10）：10 / 10 通过，最大绝对误差 2.500（|logit| 在 128–256 区间时 bf16 ulp 为 1），CPU 重放的最大绝对误差为 2.688；本地退出码 0
+
+## 阶段 8 产出
+- 阶段 7 遗留项：PROGRESS.md 中阶段 7 改为已 merge；position_ids 的补记；阶段划分调整；CLAUDE.md“推理与文本生成”的对比标准
+- 重构：`model_lib.py`（见“重要决定”）。重构后 2026-10-19 在 Modal（A10）上重跑 `modal run modal_model.py`：10 / 10 通过，最大绝对误差 2.625（重新生成的 `model_test.db`；阶段 7 时为 2.500，CPU 上生成的期望输出与当时不完全相同），本地退出码 0
+- 推理服务：
+  - `server.py`：`Server(lib_path, model_name)` 加载固定 revision 的 checkpoint、tokenizer（左 padding）和 generation_config；`forward(input_ids, attention_mask, position_ids)` 调用 `model_lib.forward`；`generate(prompts, max_new_tokens)` 按 CLAUDE.md“推理与文本生成”实现（不用 KV cache，每步重算完整序列）；命令行 `python server.py <lib.so> <model> <prompt> ...` 打印生成的文本（32 个新 token）
+  - `test_server.py`：一批 4 条真实 prompt（英文 15 token、中文 3 token、chat template（`enable_thinking=False`，中文问题要求一个词回答）24 token、英文 23 token，左 padding 到 24），依次运行 HF fp32、HF bf16（logits + generate）、本实现（logits + generate），每个用完释放显存；D、E 两项测试，退出码表示结果
+  - `modal_server.py`：`modal run modal_server.py --model <repo>` 运行 test_server.py；加 `--prompt "<text>"` 时运行 server.py
+- 2026-10-19 `modal run modal_server.py`（A10），本地退出码均为 0：
+  - Qwen3-0.6B：D 最坏比值 本实现 vs fp32 3.180e-1，HF bf16 vs fp32 2.639e-1，比值 1.205（≤ 2，PASS）；E 4 / 4 条 token ids 一致；chat prompt 在第 2 步生成 eos（“北京”），其他三条生成满 32 步
+  - Qwen3-4B：D 最坏比值 本实现 vs fp32 1.846e-1，HF bf16 vs fp32 2.212e-1，比值 0.835（PASS）；E 4 / 4 条一致；chat prompt 在第 3 步生成 eos（“北京。”），其他三条生成满 32 步
+  - 峰值显存（`torch.cuda.max_memory_allocated`）：0.6B 为 HF fp32 2.28 GiB、HF bf16 1.26 GiB、本实现 1.54 GiB；4B 为 HF fp32 15.15 GiB、HF bf16 7.70 GiB、本实现 7.69 GiB。4B 的 HF fp32 在 A10 上放得下，不需要改在 CPU 上算
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）

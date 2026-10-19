@@ -12,6 +12,12 @@ def load_sorted(data):
     return dict(sorted(load(data).items()))
 
 
+def worst_ratio(actual, expected):
+    """Largest |actual - expected| / (|expected| + mean|expected|), the error measure the tolerance applies to."""
+    err = (actual - expected).abs()
+    return (err / (expected.abs() + expected.abs().mean())).max()
+
+
 def run_tests(db_path, class_name, run_case, tol):
     """Call run_case(module_args, weights, inputs) on every test case of class_name and compare each output with
     |actual - expected| <= tol * (|expected| + mean|expected|). An output whose shape differs from the expected one fails
@@ -57,7 +63,7 @@ def run_tests(db_path, class_name, run_case, tol):
                     else:
                         e[~valid] = 0.0
                 err = (a - e).abs()
-                ok = ok and bool((err <= tol * (e.abs() + e.abs().mean())).all())
+                ok = ok and bool(worst_ratio(a, e) <= tol)
                 max_err = torch.maximum(max_err, err.max())
             passed += ok
             total += 1
