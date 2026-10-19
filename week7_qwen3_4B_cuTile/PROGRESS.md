@@ -12,7 +12,7 @@
 | 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已 merge |
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已 merge |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) | 已 merge |
-| 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | | 已提 PR |
+| 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已提 PR |
 | 8 | week7-stage-8-generate | 推理服务：第一项是真实 Qwen3-0.6B 权重的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
 | 9 | week7-stage-9-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
 | 10 | week7-stage-10-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
