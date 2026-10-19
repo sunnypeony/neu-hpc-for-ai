@@ -29,6 +29,15 @@
   - 编译命令：`nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC <x>.cu -o lib<x>.so`
   - `.so` 通过 ctypes 调用；`extern "C"` 包装函数返回 `cudaError_t`（0 表示成功）
   - 镜像中 `sqlite3.sqlite_version` 为 3.44.2（≥ 3.37）
+- 可执行程序（阶段 9 起：`qwen3_generate.cu`、`qwen3_tokenize.cpp`）的编译命令（`modal_common.compile_program`）：
+  `nvcc --enable-tile -std=c++20 -arch=sm_80 <x> -o <x 去掉扩展名> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
+  -L/opt/tokenizers-cpp/rust/target/release -ltokenizers_c -ldl -lpthread -lm`
+- C++ tokenizer 和 JSON 库在 Modal 镜像构建时按固定版本获取（`modal_common.py`），不提交进仓库：
+  - mlc-ai/tokenizers-cpp，commit `c586c52f93f7b060753bd2388eb96a105cb7374d`，克隆到 `/opt/tokenizers-cpp`；
+    用 rustup 安装的 Rust 1.97.0 在 `rust/` 中 `cargo generate-lockfile`、`cargo update -p tokenizers --precise 0.21.4`、
+    `cargo build --release`，得到静态库 `libtokenizers_c.a`；程序通过 `tokenizer.h` 使用其 C API（`include/tokenizers_c.h`）
+  - nlohmann/json v3.11.3 的单头文件 `json.hpp`（GitHub release），放在 `/opt/nlohmann/nlohmann/json.hpp`
+  - 可执行程序运行时不依赖 Python（静态链接 tokenizer 库）
 - 在云端会话（经 HTTPS 代理）里使用 modal 客户端需要 `pip install 'modal[api-proxy-support]'`
 
 ## 工作流（每个模块都按这个流程）
@@ -54,6 +63,11 @@
     和 `test_server.py` 共用
   - 推理服务（阶段 8 起）：`server.py`、`test_server.py`、`modal_server.py`；`modal_common.py` 另有 `compile_module()`、
     `run_script()` 和缓存 checkpoint 的 Modal Volume（`week7-hf-cache`，挂载为 `HF_HOME`）
+  - 自包含 C++ 程序（阶段 9 起）：`model.cuh`（`embedding_kernel` 和 Qwen3ForCausalLM 的调用序列 `launch_qwen3_model`，
+    由 `qwen3_model.cu` 和 `qwen3_generate.cu` 共用；`qwen3_model.cu` 只保留 `extern "C"` 包装）、`tokenizer.h`（tokenizer
+    的加载、encode、decode，由 `qwen3_generate.cu` 和 `qwen3_tokenize.cpp` 共用）、`qwen3_generate.cu`、`qwen3_tokenize.cpp`、
+    `test_generate.py`、`modal_generate.py`；`test_inputs.py`（测试 prompt、`MAX_NEW_TOKENS`、HF 参考模型）由 `test_server.py`
+    和 `test_generate.py` 共用；`modal_common.py` 另有 `compile_program()`
   - 生成器共用（阶段 6 起）：`attention_inputs.py`（padding 的 case 列表、2D/4D mask、position_ids）；阶段 7 起还有 `layer_init.py`（decoder layer 的权重初始化 `PROJ_SCALE`、`init_decoder_layer`）
 - TOL 推导（阶段 6 起每个模块必做）：在 CPU 重放中，用与测试相同的输入和权重，另算一个
   不做任何中间舍入的 fp32 参考。对每个 class_name 报告三个最坏比值：重放 vs HF、HF vs fp32、
@@ -75,6 +89,7 @@
   取最后一个位置的 logits，用 greedy（argmax）选出下一个 token，拼到序列末尾；
   直到遇到 eos 或达到 max_new_tokens
 - 没有 KV cache 就不存在 prefill / decode 两个阶段之分，每一步都是同一个完整 forward
+- `qwen3_generate` 是自包含的 C++ 推理程序，`server.py` 是 Python 推理服务，两者的生成流程相同
 - batch 中各序列长度不同时使用左 padding + attention mask；某条序列生成 eos 后，
   后续步骤用 pad 填充，不再计入结果
 - 与 HF 对比两项：单次 forward 的 logits（本实现 vs HF fp32 的误差不超过 HF bf16 vs fp32
