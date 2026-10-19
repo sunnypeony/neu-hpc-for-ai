@@ -285,20 +285,22 @@ Databases, compiled artifacts and weights are never committed.
 ## 7. Results
 
 Single-module tests (Modal A10, 2026-10-19, last rerun in Stage 11). The TOL applies to
-`|actual - expected| / (|expected| + mean|expected|)` (`runner.worst_ratio`); "Worst ratio" is the largest value of that
-quantity over all cases, the number compared with TOL. Max abs error is for reference only and is not compared with TOL
-directly: for example logits have large magnitudes, so the max absolute error can exceed TOL while the ratio stays
-within TOL. The worst-case analysis behind each TOL is in PROGRESS.md.
+`|actual - expected| / (|expected| + mean|expected|)` (`runner.worst_ratio`). "Worst ratio (CPU replay vs HF)" is the
+worst value of that ratio between the CPU replay of the kernel's numerics and HF, the number from which TOL was
+derived. The GPU test passes a case when the ratio is ≤ TOL for every element, and every case passes; the runner does
+not print the ratio on the GPU (RoPE was measured once on the GPU and matched the CPU replay). Max abs error is for
+reference only and is not compared with TOL directly: for example logits have large magnitudes, so the max absolute
+error can exceed TOL while the ratio stays within TOL. The worst-case analysis behind each TOL is in PROGRESS.md.
 
-| Module / class_name | Cases | Passed | Worst ratio | Max abs error | TOL |
+| Module / class_name | Cases | Passed | Worst ratio (CPU replay vs HF) | Max abs error | TOL |
 |---|---|---|---|---|---|
-| Qwen3MLP | 16 | 16 | | 3.906e-3 | 2^-5 |
-| Qwen3RMSNorm | 22 | 22 | | 6.250e-2 | 2^-6 |
-| Qwen3RotaryEmbedding | 8 | 8 | 2^-6.24 (1.33e-2) | 3.125e-2 | 2^-5 |
-| eager_attention_forward (fused kernel) | 15 | 15 | | 1.953e-2 | 2^-3 |
-| Qwen3Attention | 10 | 10 | | 9.766e-3 | 2^-2 |
-| Qwen3DecoderLayer | 15 | 15 | | 1.250e-1 | 2^-3 |
-| Qwen3ForCausalLM | 10 | 10 | | 2.625 | 2^-2 |
+| Qwen3MLP | 16 | 16 | ≈ 2^-5.5 | 3.906e-3 | 2^-5 |
+| Qwen3RMSNorm | 22 | 22 | 2^-7.11 | 6.250e-2 | 2^-6 |
+| Qwen3RotaryEmbedding | 8 | 8 | 2^-6.24 | 3.125e-2 | 2^-5 |
+| eager_attention_forward (fused kernel) | 15 | 15 | 2^-3.58 | 1.953e-2 | 2^-3 |
+| Qwen3Attention | 10 | 10 | 2^-3.08 | 9.766e-3 | 2^-2 |
+| Qwen3DecoderLayer | 15 | 15 | 2^-4.41 | 1.250e-1 | 2^-3 |
+| Qwen3ForCausalLM | 10 | 10 | 2^-3.10 | 2.625 | 2^-2 |
 
 End-to-end (Modal A10):
 
