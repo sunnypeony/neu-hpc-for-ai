@@ -1,10 +1,10 @@
-# 阶段 10 benchmark 结果
+# Stage 10 benchmark results
 
-`modal run modal_benchmark.py`（2026-10-19）的输出。输入为随机 token ids，无 padding；生成为 prompt 长度 128、固定 32 个新 token（两边都禁用 eos 提前停止），本实现无 KV cache，HF 为 `generate(do_sample=False, use_cache=False)`。tokens/s = batch × 32 / 总耗时。
+Output of `modal run -m modal_jobs.modal_benchmark` (2026-10-19). Inputs are random token ids without padding; generation uses a prompt length of 128 and a fixed 32 new tokens (early stopping at eos disabled on both sides), this implementation has no KV cache, and HF uses `generate(do_sample=False, use_cache=False)`. tokens/s = batch × 32 / total time.
 
 GPU: NVIDIA A100-SXM4-80GB; model Qwen/Qwen3-4B, bf16; HF attn_implementation 'sdpa'; median of 3 runs after 1 warm-up
 
-| batch | seq_len | 本实现 (ms) | HF (ms) | 本实现 / HF |
+| batch | seq_len | this implementation (ms) | HF (ms) | this implementation / HF |
 |---|---|---|---|---|
 | 1 | 128 | 207.2 | 45.4 | 4.56 |
 | 1 | 512 | 729.9 | 45.7 | 15.96 |
@@ -16,7 +16,7 @@ GPU: NVIDIA A100-SXM4-80GB; model Qwen/Qwen3-4B, bf16; HF attn_implementation 's
 | 16 | 512 | 11955.6 | 410.3 | 29.14 |
 | 16 | 2048 | 75796.0 | 1667.7 | 45.45 |
 
-| batch | 本实现总耗时 (s) | 本实现 tokens/s | HF 总耗时 (s) | HF tokens/s | 本实现 / HF（耗时） |
+| batch | this implementation total time (s) | this implementation tokens/s | HF total time (s) | HF tokens/s | this implementation / HF (time) |
 |---|---|---|---|---|---|
 | 1 | 7.48 | 4.3 | 1.38 | 23.2 | 5.41 |
 | 4 | 23.16 | 5.5 | 1.37 | 93.4 | 16.91 |
