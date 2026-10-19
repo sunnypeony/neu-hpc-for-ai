@@ -349,8 +349,10 @@ total time:
 - No KV cache: every generation step recomputes the full sequence (a deliberate choice for this assignment).
 - No performance optimization: one forward is 4.56× to 45.45× slower than HF, and generation 5.41× to 21.93× slower
   (`benchmark/benchmark_results.md`).
-- At batch 16 × seq_len 2048 the number of logits elements exceeds 2^31; numerical correctness at that shape has not
-  been verified (the benchmark only times it).
+- At batch 16 × seq_len 2048 the number of logits elements exceeds 2^31: logits have shape [batch, seq_len, vocab], and
+  Qwen3's `vocab_size` is 151936 (`config.json` of both pinned checkpoints, read by `server.py` and `qwen3_generate`), so
+  16 × 2048 × 151936 = 4,978,638,848 > 2^31 = 2,147,483,648. Numerical correctness at that shape has not been verified
+  (the benchmark only times it).
 - The HF expected outputs regenerated on the CPU may differ by 1 bf16 ulp between machines (section 5).
 - Only left padding is supported.
 - Fixed model assumptions: all layers use global attention (no sliding window), no attention bias, default RoPE only
