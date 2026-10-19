@@ -41,4 +41,4 @@ def run_case(module_args, weights, inputs):
     return {"0": q_out, "1": k_out}
 
 
-run_tests(sys.argv[1], "Qwen3RotaryEmbedding", run_case, TOL)
+sys.exit(0 if run_tests(sys.argv[1], "Qwen3RotaryEmbedding", run_case, TOL) else 1)

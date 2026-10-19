@@ -33,4 +33,4 @@ def run_case(module_args, weights, inputs):
     return {"0": out.cpu()}
 
 
-run_tests(sys.argv[1], "Qwen3RMSNorm", run_case, TOL)
+sys.exit(0 if run_tests(sys.argv[1], "Qwen3RMSNorm", run_case, TOL) else 1)
