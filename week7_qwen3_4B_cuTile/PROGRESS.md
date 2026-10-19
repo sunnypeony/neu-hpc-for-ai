@@ -10,7 +10,7 @@
 | 2 | week7-stage-2-mlp | 第一步：Modal 上的 vector add 冒烟测试，确定工具链并写进 CLAUDE.md，并确认本地和 Modal 镜像中 `sqlite3.sqlite_version` ≥ 3.37（schema 使用了 STRICT）；然后实现 Qwen3MLP 四件套，作为后续模块的模板 | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) | 已 merge |
 | 3 | week7-stage-3-rmsnorm | Qwen3RMSNorm（含 q_norm / k_norm） | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) | 已 merge |
 | 4 | week7-stage-4-rope | Rotary embedding（Qwen3RotaryEmbedding + apply_rotary_pos_emb） | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) | 已 merge |
-| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | | 进行中 |
+| 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已提 PR |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | | 未开始 |
 | 7 | week7-stage-7-model | Qwen3Model + lm_head 的批量前向（embedding、最后一层 norm、lm_head），输出 logits 与 HF 比对：随机权重的测试存数据库；真实 Qwen3-0.6B 权重的 logits 在运行时直接和 HF 对比，不存数据库 | | 未开始 |
 | 8 | week7-stage-8-generate | 推理服务：真实权重、batch、tokenizer 接入、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | | 未开始 |
