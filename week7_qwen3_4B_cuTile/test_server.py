@@ -11,21 +11,12 @@ import gc
 import sys
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from attention_inputs import position_ids_for
 from runner import worst_ratio
 from server import Server, checkpoint_dir, until_eos
-
-MAX_NEW_TOKENS = 32
-# Chinese and English, all of different lengths. The chat prompt asks for a one-word answer, so that sequence reaches
-# eos within a few steps while the others keep generating.
-RAW_PROMPTS = [
-    "The quick brown fox jumps over the lazy dog. This sentence is famous because",
-    "北京是中国的",
-    "Once upon a time, in a small village at the foot of the mountains, there lived an old clockmaker who",
-]
-CHAT_QUESTION = "中国的首都是哪个城市？只用一个词回答。"
+from test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
 
 
 def free_gpu(name):
@@ -36,18 +27,11 @@ def free_gpu(name):
     torch.cuda.reset_peak_memory_stats()
 
 
-def hf_model(directory, dtype):
-    model = AutoModelForCausalLM.from_pretrained(directory, dtype=dtype, attn_implementation="eager")
-    return model.cuda()
-
-
 lib_path = sys.argv[1]
 model_name = sys.argv[2]
 directory = checkpoint_dir(model_name)
 tokenizer = AutoTokenizer.from_pretrained(directory, padding_side="left")
-chat = tokenizer.apply_chat_template([{"role": "user", "content": CHAT_QUESTION}], tokenize=False,
-                                     add_generation_prompt=True, enable_thinking=False)
-prompts = [RAW_PROMPTS[0], RAW_PROMPTS[1], chat, RAW_PROMPTS[2]]
+prompts = test_prompts(tokenizer)
 encoded = tokenizer(prompts, return_tensors="pt", padding=True)
 input_ids = encoded["input_ids"]
 attention_mask = encoded["attention_mask"]

@@ -13,8 +13,8 @@
 | 5 | week7-stage-5-attention | Qwen3Attention：单个融合 flash attention kernel（GQA、causal + padding mask、online softmax），两级测试（任务明细见下） | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) | 已 merge |
 | 6 | week7-stage-6-decoder-layer | Qwen3DecoderLayer（含残差连接） | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) | 已 merge |
 | 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已 merge |
-| 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已提 PR |
-| 9 | week7-stage-9-tokenizer | C++ tokenizer：选用现成的 C++ tokenizer 库并接入，用 HF tokenizer 校验 token ids，然后让推理服务改用 C++ tokenizer（任务明细见下） | | 未开始 |
+| 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已 merge |
+| 9 | week7-stage-9-tokenizer | C++ tokenizer 与自包含的生成程序：选用现成的 C++ tokenizer 库，用 HF tokenizer 校验 token ids；新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`，`server.py` 保持不变（任务明细见下） | [#15](https://github.com/sunnypeony/neu-hpc-for-ai/pull/15) | 已提 PR |
 | 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
 | 11 | week7-stage-11-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
@@ -34,7 +34,7 @@
 阶段 9 `week7-stage-9-tokenizer`：
 1. 选用现成的 C++ tokenizer 库并接入，不自己实现 tokenizer
 2. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
-3. 推理服务改用 C++ tokenizer，重跑阶段 8 的测试
+3. 新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`（读取 checkpoint 目录、C++ tokenizer、C++ 读取 safetensors、生成流程与 `server.generate` 相同），与 HF generate 对比；`server.py` 保持不变
 
 阶段 10 `week7-stage-10-benchmark`：
 1. 在 Modal GPU 上，对多组 batch size × 序列长度（prompt 长度和 max_new_tokens）测量本实现与 HF 的性能
@@ -149,6 +149,13 @@
 - 阶段 8：checkpoint 固定 revision：Qwen/Qwen3-0.6B `c1899de289a04d12100db370d81485cdf75e47ca`，Qwen/Qwen3-4B `1cfa9a7208912126459214e8b04321603b3df60c`（`server.REVISIONS`）；`snapshot_download` 下载到 Modal Volume `week7-hf-cache`。计算参数从 `config.json` 读取（键名与 `module_arg` 相同，`model_lib.forward` 直接使用）
 - 阶段 8：权重用 `safetensors.torch.load_file(..., device="cuda")` 按 state_dict 名字放到 GPU；`tie_word_embeddings=True` 时 lm_head 用 `model.embed_tokens.weight` 的指针。Qwen3-0.6B 的 `model.safetensors` 里另有一份 `lm_head.weight`（与 embed_tokens 逐位相同，HF 加载时同样被 tie 掉），不使用；Qwen3-4B 的 checkpoint 里没有 `lm_head.weight`
 - 阶段 8：`qwen3_model.cu` 的 ctypes 声明和权重指针组装移入 `model_lib.py`，由 `run_model.py` 和 `server.py` 共用；`modal_common.py` 拆出 `compile_module()`、`run_script()`，镜像加装 `transformers==5.20.1`、设置 `HF_HOME`，加 Modal Volume。HF 模型在 CPU 上加载后 `.cuda()`（`device_map="cuda"` 需要另装 accelerate）
+- 阶段 9：阶段计划调整（用户决定）：阶段 9 不再让 `server.py` 改用 C++ tokenizer，改为新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`，`server.py` 保持不变。理由：作业要求 tokenizer 用 C++，使程序 fully self-contained；教授文档要求用 Python 库搭建推理服务。两项要求分别由 C++ 程序和 `server.py` 满足
+- 阶段 9：C++ tokenizer 选用 mlc-ai/tokenizers-cpp（Apache-2.0），固定在 commit `c586c52f93f7b060753bd2388eb96a105cb7374d`（2026-05-20），只用它的 C API（`tokenizers_c.h` + Rust 静态库 `libtokenizers_c.a`），不编译它的 C++ 包装层（那一层还要编译 sentencepiece、msgpack）。理由：它是 HF tokenizers Rust 库（crate 固定为 0.21.4，Apache-2.0）的 C 绑定，与 Python 端（tokenizers 0.23.3）是同一份实现，直接读取 checkpoint 的 tokenizer.json，不需要格式转换；NFC normalizer、Split 正则 pre-tokenizer（数字逐位）、byte-level BPE、added tokens、ByteLevel decoder 都由原实现处理；运行时不依赖 Python。不选的候选：meta-pytorch/tokenizers（纯 C++ 重写的 tokenizer.json 支持，依赖 abseil、re2、pcre2、sentencepiece 等子模块，normalizer / pre-tokenizer / decoder 是重新实现的，与 HF 逐位一致没有保证）；llama.cpp 的 tokenizer（要先转换成 GGUF，并带入整个 ggml）；google/sentencepiece（格式不同，不是 tokenizer.json 的 byte-level BPE）；tiktoken 的 C++ 移植（要转换词表格式，正则与 added tokens 需自行处理）
+- 阶段 9：构建时依赖（只在 Modal 镜像构建时需要）：Rust 1.97.0（rustup）编译 tokenizer 静态库；nlohmann/json v3.11.3（MIT）单头文件约 900 KB，构建时下载，不提交进仓库，用于解析 config.json、generation_config.json、safetensors 头和测试输入
+- 阶段 9：F 测试用单独的小程序 `qwen3_tokenize.cpp`（读取 JSON 列表，输出 C++ encode 的 ids 和对 HF ids 的 decode），因为 `qwen3_generate` 的命令行只接受 prompt，无法对给定 ids 做 decode
+- 阶段 9：`qwen3_generate` 输出每条 prompt 一行 JSON：`prompt_ids`、`ids`（新 token，到第一个 eos（含）为止）、`text`（`ids` 去掉特殊 token 后的解码，与 `server.generate` 一致）。encode 用 `add_special_tokens=1`，与 HF `tokenizer(text)` 的默认值相同（Qwen3 不会加 token）
+- 阶段 9：`qwen3_generate` 读取 checkpoint 目录中的所有 `*.safetensors`（与 `server.py` 相同；分片 checkpoint 的每个分片都是一个 `*.safetensors`，不需要读 index 文件）；scale 用 `pow((double)head_dim, -0.5)` 再转 float，与 `model_lib.forward` 经 ctypes 传入的值相同
+- 阶段 9：Qwen3ForCausalLM 的 `embedding_kernel` 和调用序列移入 `model.cuh`（`launch_qwen3_model`），`qwen3_model.cu` 只保留 `extern "C"` 包装；测试 prompt 和 HF 参考模型移入 `test_inputs.py`
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -229,6 +236,19 @@
   - Qwen3-0.6B：D 最坏比值 本实现 vs fp32 3.180e-1，HF bf16 vs fp32 2.639e-1，比值 1.205（≤ 2，PASS）；E 4 / 4 条 token ids 一致；chat prompt 在第 2 步生成 eos（“北京”），其他三条生成满 32 步
   - Qwen3-4B：D 最坏比值 本实现 vs fp32 1.846e-1，HF bf16 vs fp32 2.212e-1，比值 0.835（PASS）；E 4 / 4 条一致；chat prompt 在第 3 步生成 eos（“北京。”），其他三条生成满 32 步
   - 峰值显存（`torch.cuda.max_memory_allocated`）：0.6B 为 HF fp32 2.28 GiB、HF bf16 1.26 GiB、本实现 1.54 GiB；4B 为 HF fp32 15.15 GiB、HF bf16 7.70 GiB、本实现 7.69 GiB。4B 的 HF fp32 在 A10 上放得下，不需要改在 CPU 上算
+
+## 阶段 9 产出
+- 阶段 8 遗留项：PROGRESS.md 中阶段 8 改为已 merge；阶段 9 计划调整（见“重要决定”）
+- 重构：`model.cuh`、`test_inputs.py`。重构后 2026-10-19 在 Modal（A10）上重跑，结果与阶段 8 完全相同：`modal run modal_model.py` 10 / 10（同一个 `model_test.db`，最大绝对误差 2.625）；`modal run modal_server.py`：0.6B D 比值 1.205、E 4 / 4，4B D 比值 0.835、E 4 / 4；本地退出码均为 0
+- 新文件：
+  - `tokenizer.h`：tokenizer 的加载（tokenizer.json）、encode、decode，基于 tokenizers-cpp 的 C API
+  - `qwen3_tokenize.cpp`：F 测试用的 encode / decode 小程序
+  - `qwen3_generate.cu`：自包含的生成程序 `qwen3_generate <model_dir> <max_new_tokens> <prompt> ...`。读取 config.json（模型参数）、generation_config.json（eos、pad）、`*.safetensors`（C++ 解析 8 字节头长度 + JSON 头，按 state_dict 名字拷到 GPU，tie 时 lm_head 用 embed_tokens 的指针）、tokenizer.json；每步按当前 (batch, seq_len) 分配中间缓冲区，调用 `launch_qwen3_model`，只把每行最后一个位置的 logits 拷回 host 做 argmax（取第一个最大值，与 torch.argmax 相同）
+  - `test_generate.py`：F、G 两项测试，退出码表示结果
+  - `modal_generate.py`：`modal run modal_generate.py --model <repo>` 运行 F、G；加 `--prompt "<text>"` 时直接运行 `qwen3_generate`（checkpoint 由 Python 下载到 Volume，不属于程序本身）
+- 2026-10-19 `modal run modal_generate.py`（A10），本地退出码均为 0：
+  - F（两个模型各 13 条，共用同一个 tokenizer.json 的内容）：13 / 13 encode 与 decode 都一致。文本：英文、中文、中英混合、"1234567"（7 个 token，逐位）、带小数/日期/千分位的数字串、连续空格/换行/制表符/`\r\n`、纯空格、emoji（含肤色修饰和旗帜）、中英文标点、文本中的 `<|im_start|>`、`<|im_end|>`、`<|endoftext|>`、`<think>`、`</think>`（各为单个 token）、apply_chat_template（system + user，enable_thinking=False）的完整 chat 文本、分解形式的 "cafe\u0301"（经 NFC 后 2 个 token）、空字符串
+  - G：4 条 prompt 一次运行批量生成，0.6B 与 4B 都是 4 / 4 条 prompt ids、新 token ids、文本与 HF generate（bf16、eager、use_cache=False）完全一致；chat prompt 分别在第 2 步（“北京”）和第 3 步（“北京。”）生成 eos，其他三条生成满 32 步；生成文本与阶段 8 的 E 相同
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
