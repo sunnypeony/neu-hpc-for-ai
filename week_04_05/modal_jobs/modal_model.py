@@ -1,6 +1,6 @@
 """Compile modules/qwen3_model.cu and run tests/run_model.py against build/model_test.db on a Modal GPU.
 
-Run from week7_qwen3_4B_cuTile/ after `python -m tests.generate_model_test build/model_test.db`:
+Run from week_04_05/ after `python -m tests.generate_model_test build/model_test.db`:
     modal run -m modal_jobs.modal_model
 """
 import modal

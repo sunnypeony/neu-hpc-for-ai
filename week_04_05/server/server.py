@@ -1,7 +1,7 @@
 """Minimal inference server around the CUDA Tile Qwen3ForCausalLM forward (qwen3_model.cu): load a real checkpoint and its
 tokenizer, generate greedily without a KV cache (the full sequence is recomputed for every new token), decode to text.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m server.server build/libqwen3_model.so Qwen/Qwen3-0.6B "prompt" ["prompt" ...]
+Usage (from week_04_05/): python -m server.server build/libqwen3_model.so Qwen/Qwen3-0.6B "prompt" ["prompt" ...]
 """
 import json
 import sys

@@ -1,7 +1,7 @@
 """Compile modules/qwen3_model.cu and run benchmark/benchmark.py (Qwen/Qwen3-4B, this implementation against HF) on a
 Modal A100-80GB. Only this script uses the A100-80GB; every other modal_jobs/modal_<x>.py uses modal_common.GPU.
 
-Run from week7_qwen3_4B_cuTile/:
+Run from week_04_05/:
     modal run -m modal_jobs.modal_benchmark
 """
 import modal

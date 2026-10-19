@@ -1,7 +1,7 @@
 """Run the CUDA Tile attention on every eager_attention_forward and Qwen3Attention test case in the database and compare
 with the stored outputs.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_attention build/attention_test.db build/libqwen3_attention.so
+Usage (from week_04_05/): python -m tests.run_attention build/attention_test.db build/libqwen3_attention.so
 """
 import ctypes
 import sys

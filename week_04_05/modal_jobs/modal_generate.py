@@ -2,7 +2,7 @@
 engine/test_generate.py, or qwen3_generate on one prompt, with a real checkpoint (cached in the week7-hf-cache Modal
 Volume).
 
-Run from week7_qwen3_4B_cuTile/:
+Run from week_04_05/:
     modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-0.6B                      # tests F and G; exit status is the result
     modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-4B --prompt "北京是中国的"   # generate text for one prompt
 """

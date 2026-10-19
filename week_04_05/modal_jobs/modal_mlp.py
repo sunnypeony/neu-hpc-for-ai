@@ -1,6 +1,6 @@
 """Compile modules/qwen3_mlp.cu and run tests/run_mlp.py against build/mlp_test.db on a Modal GPU.
 
-Run from week7_qwen3_4B_cuTile/ after `python -m tests.generate_mlp_test build/mlp_test.db`:
+Run from week_04_05/ after `python -m tests.generate_mlp_test build/mlp_test.db`:
     modal run -m modal_jobs.modal_mlp
 """
 import modal

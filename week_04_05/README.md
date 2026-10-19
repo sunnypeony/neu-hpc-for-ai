@@ -81,7 +81,7 @@ Key design decisions (from CLAUDE.md and PROGRESS.md):
 
 ## 3. Repository layout
 
-All paths are relative to `week7_qwen3_4B_cuTile/`. Each Python directory also has an empty `__init__.py`, so scripts
+All paths are relative to `week_04_05/`. Each Python directory also has an empty `__init__.py`, so scripts
 run as `python -m <directory>.<file>` from this folder.
 
 - Root
@@ -149,7 +149,7 @@ run as `python -m <directory>.<file>` from this folder.
 
 ## 4. Reproducing the results
 
-All commands run from `week7_qwen3_4B_cuTile/`. Compilation and all GPU work happen on Modal: image
+All commands run from `week_04_05/`. Compilation and all GPU work happen on Modal: image
 `nvidia/cuda:13.4.3-devel-ubuntu24.04` with Python 3.12 (CUDA 13.4, nvcc V13.4.92), GPU `A10` for the module and
 end-to-end tests, and `A100-80GB` for the benchmark only. The test databases are generated locally on the CPU and
 uploaded with the folder.
@@ -278,8 +278,8 @@ TOL. Derive it as in section 5: CPU replay of the kernel's numerics plus the unr
 ratios with the case and position where they occur, TOL from replay vs HF. Record the ratios in the handoff report and
 PROGRESS.md; analysis scripts are not committed.
 
-Branches and PRs. The main branch of the assignment is `week7_qwen3_4B_cuTile`. Each stage branches from its latest
-state as `week7-stage-<N>-<name>` and opens a PR with base `week7_qwen3_4B_cuTile`; nothing is pushed directly to it.
+Branches and PRs. The main branch of the assignment is `week_04_05`. Each stage branches from its latest
+state as `week_04_05-stage-<N>-<name>` and opens a PR with base `week_04_05`; nothing is pushed directly to it.
 Databases, compiled artifacts and weights are never committed.
 
 ## 7. Results
@@ -364,7 +364,7 @@ total time:
 ## 9. Development process
 
 The project followed the workflow of the professor's document and was developed with Claude Code in stages. Each stage
-had its own branch and PR against `week7_qwen3_4B_cuTile`, and each PR was reviewed and merged by a person.
+had its own branch and PR against the main branch `week_04_05` (renamed in Stage 13), and each PR was reviewed and merged by a person.
 `CLAUDE.md` holds the project rules for the agent (workflow, hard requirements, TOL rule, Git rules, handoff report
 format); `PROGRESS.md` is the stage log with the important decisions and recorded results.
 
@@ -383,3 +383,4 @@ format); `PROGRESS.md` is the stage log with the important decisions and recorde
 | 10 | Benchmark | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) |
 | 11 | Directory restructure | [#17](https://github.com/sunnypeony/neu-hpc-for-ai/pull/17) |
 | 12 | Documentation | [#18](https://github.com/sunnypeony/neu-hpc-for-ai/pull/18) |
+| 13 | Rename folder and branch to `week_04_05` | [#20](https://github.com/sunnypeony/neu-hpc-for-ai/pull/20) |

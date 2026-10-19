@@ -1,7 +1,7 @@
 """Generate Qwen3ForCausalLM (Qwen3Model + lm_head) test cases with random bf16 weights and store them in SQLite.
 Inputs input_ids, position_ids, attention_mask; the expected output is logits.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_model_test build/model_test.db
+Usage (from week_04_05/): python -m tests.generate_model_test build/model_test.db
 """
 import sys
 

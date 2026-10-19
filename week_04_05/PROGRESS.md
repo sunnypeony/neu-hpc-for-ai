@@ -1,6 +1,6 @@
 # Progress
 
-Baseline branch: `week7_qwen3_4B_cuTile`. All code is under `week7_qwen3_4B_cuTile/`.
+Baseline branch: `week_04_05`. All code is under `week_04_05/`.
 Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
@@ -18,6 +18,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 10 | week7-stage-10-benchmark | Performance test: compare the performance of this implementation and HF at different batch sizes and sequence lengths (task details below) | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) | Merged |
 | 11 | week7-stage-11-restructure | Directory restructure: files moved into subdirectories by role (schema/, kernels/, modules/, tests/, modal_jobs/, server/, engine/, benchmark/; compiled artifacts and databases in build/), only path references changed, no change to computation logic, file names or test content; all test databases regenerated and all regression tests rerun on Modal | [#17](https://github.com/sunnypeony/neu-hpc-for-ai/pull/17) | Merged |
 | 12 | week7-stage-12-docs | Documentation: `README.md` (overview, architecture, repository layout, reproduction commands, testing methodology, workflow guide, results, known limitations, development process); CLAUDE.md and PROGRESS.md translated into English (the originally planned Stage 11, moved back; task details below) | [#18](https://github.com/sunnypeony/neu-hpc-for-ai/pull/18) | Merged |
+| 13 | week_04_05-stage-13-rename | Rename the assignment folder `week7_qwen3_4B_cuTile/` and its main branch to `week_04_05` and update the references; no change to computation logic, kernels, tolerances or tests | [#20](https://github.com/sunnypeony/neu-hpc-for-ai/pull/20) | PR opened |
 
 (The split after Stage 3 is a suggestion and can be adjusted as needed.)
 
@@ -172,6 +173,7 @@ Stage 12 `week7-stage-12-report` (the originally planned Stage 11, moved back be
   - Paths and commands in the Stage 1 and Stage 2 entries (e.g. `db.py`, `python run_<module>.py <db> <lib.so>`, `<module>_test.db`) are the pre-Stage 11 layout; the current ones are in CLAUDE.md "Workflow" and `README.md`
   - The compile command in the CLAUDE.md "Toolchain" section was changed to the restructured paths (`-Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`); the smoke test itself compiled `smoke_test/vector_add.cu` (directory removed in Stage 12; see git history)
 - Stage 12: `smoke_test/` was deleted (user decision), carrying out the original Stage 4 plan; the `modal_common.py` docstring was updated at the same time (it now points to CLAUDE.md "Toolchain"), and the CLAUDE.md "Toolchain" section keeps the validated configuration and notes that the smoke test directory can be found in the git history
+- Stage 13: the assignment folder and its main branch were renamed from `week7_qwen3_4B_cuTile` to `week_04_05` (the branch on GitHub by the user, the folder with `git mv` in a commit of its own), because the Submission Requirements require a `week_04_05` directory. New stage branches are named `week_04_05-stage-<N>-<name>`. The remote working directory `modal_common.WORKDIR` changed from `/root/week7` to `/root/week_04_05`. The Modal Volume `week7-hf-cache` keeps its name (renaming it would lose the cached Qwen3-0.6B / Qwen3-4B weights), and so do the Modal app names (`week7-qwen3-<module>` etc.). The entries of Stage 12 and earlier use the old names and are left unchanged
 - Stage 0: PR #4 (the proposal to move CLAUDE.md to the repository root) conflicted with the convention "work only inside `week7_qwen3_4B_cuTile/`"; it was closed without merging
 
 ## Stage 2 output
@@ -293,6 +295,11 @@ Stage 12 `week7-stage-12-report` (the originally planned Stage 11, moved back be
 - Leftovers from Stage 11: Stage 11 changed to merged in PROGRESS.md
 - CLAUDE.md and PROGRESS.md translated into English (translation only, in its own commit). Self-check with a temporary script (not committed): backtick code snippets and numbers extracted from the original and the translation and compared as multisets, and the heading / list / table-row markers compared line by line. The only snippet difference is the placeholder `python -m <directory>.<file name>` (and `<x without extension>` in the executable compile command of CLAUDE.md), whose Chinese placeholder words were translated
 - `README.md` (new): 9 sections; the architecture Mermaid diagram was rendered once with mermaid-cli to check that it parses. The commands were checked against the current code (`python -m` entry points, `modal run -m modal_jobs.*` options, generator and test output lines)
+
+## Stage 13 output
+- Leftovers from Stage 12: none (Stage 12 was already recorded as merged)
+- Rename (see "Important decisions"): one commit with only `git mv week7_qwen3_4B_cuTile week_04_05` (the gitignored `build/` moved with the directory, so the test databases are the ones of Stage 11 and were not regenerated), then one commit updating the references (`modal_common.WORKDIR`, run-directory docstrings, CLAUDE.md, README.md, PROGRESS.md)
+- 2026-10-19 rerun on Modal (A10) from `week_04_05/`, local exit status 0 for both, results the same as recorded: `modal run -m modal_jobs.modal_mlp` 16 / 16, max absolute error 3.906e-3; `modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B` D this implementation vs fp32 3.180e-1, HF bf16 vs fp32 2.639e-1, ratio 1.205, E 4 / 4
 
 ## Open items
 - Unconfirmed: the remaining patterns marked ⚠ in the CHEATSHEET (bf16 loads, `transpose`, mma and stores were verified in Stage 2)

@@ -2,7 +2,7 @@
   eager_attention_forward: the fused attention alone (inputs query, key, value, attention_mask);
   Qwen3Attention: the whole module (inputs hidden_states, position_ids, attention_mask), random bf16 weights.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_attention_test build/attention_test.db
+Usage (from week_04_05/): python -m tests.generate_attention_test build/attention_test.db
 """
 import sys
 from types import SimpleNamespace

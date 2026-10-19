@@ -1,6 +1,6 @@
 """Run the CUDA Tile Qwen3RMSNorm on every Qwen3RMSNorm test case in the database and compare with the stored outputs.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_rmsnorm build/rmsnorm_test.db build/libqwen3_rmsnorm.so
+Usage (from week_04_05/): python -m tests.run_rmsnorm build/rmsnorm_test.db build/libqwen3_rmsnorm.so
 """
 import ctypes
 import sys

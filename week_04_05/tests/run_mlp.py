@@ -1,6 +1,6 @@
 """Run the CUDA Tile Qwen3MLP on every Qwen3MLP test case in the database and compare with the stored outputs.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so
+Usage (from week_04_05/): python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so
 """
 import ctypes
 import sys

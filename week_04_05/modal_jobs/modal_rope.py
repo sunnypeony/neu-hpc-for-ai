@@ -1,6 +1,6 @@
 """Compile modules/qwen3_rope.cu and run tests/run_rope.py against build/rope_test.db on a Modal GPU.
 
-Run from week7_qwen3_4B_cuTile/ after `python -m tests.generate_rope_test build/rope_test.db`:
+Run from week_04_05/ after `python -m tests.generate_rope_test build/rope_test.db`:
     modal run -m modal_jobs.modal_rope
 """
 import modal

@@ -6,10 +6,10 @@ Reference implementation: modeling_qwen3.py of HF transformers.
 This assignment only requires correctness, not performance; performance optimization is left to later assignments.
 
 ## Repository and directory scope
-- This repository contains several course assignments. Everything for this assignment is in the `week7_qwen3_4B_cuTile/` folder
-- Only add or modify files inside `week7_qwen3_4B_cuTile/`; do not change the folders of other assignments or the files at the repository root
-- All commands (test generation, compilation, Modal runs) use `week7_qwen3_4B_cuTile/` as the working directory
-- Modal scripts mount only the `week7_qwen3_4B_cuTile/` folder, not the whole repository
+- This repository contains several course assignments. Everything for this assignment is in the `week_04_05/` folder
+- Only add or modify files inside `week_04_05/`; do not change the folders of other assignments or the files at the repository root
+- All commands (test generation, compilation, Modal runs) use `week_04_05/` as the working directory
+- Modal scripts mount only the `week_04_05/` folder, not the whole repository
 
 ## CUDA Tile C++ reference material (important)
 - CUDA Tile C++ is a new API added only in CUDA 13.3; your training data very likely has no accurate knowledge of it
@@ -53,13 +53,13 @@ This assignment only requires correctness, not performance; performance optimiza
   generators also goes in `tests/`), the Modal script in `modal_jobs/modal_<module>.py`; the schema and the SQLAlchemy models are in `schema/`,
   the inference server in `server/`, the C++ tokenizer and the self-contained programs in `engine/`, benchmarks in `benchmark/`; compiled artifacts (`.so`, executables)
   and generated `.db` files all go in `build/` (ignored by `.gitignore`, not committed)
-- How to run (from Stage 11): all commands use `week7_qwen3_4B_cuTile/` as the working directory; run `mkdir -p build` before running commands
+- How to run (from Stage 11): all commands use `week_04_05/` as the working directory; run `mkdir -p build` before running commands
   (`build/` is ignored by `.gitignore` and does not exist after a fresh checkout, so the generators cannot create `build/<module>_test.db`;
   on the remote side `modal_common.compile_module` / `compile_program` create it before compiling); Python scripts are always run with `python -m <directory>.<file name>`
   (e.g. `python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so`, `modal run -m modal_jobs.modal_mlp`),
   imports across directories start from the assignment root (e.g. `from schema import db`, `from tests.runner import run_tests`), and `sys.path` is not modified;
   `.cu` files include kernel headers with `#include "<x>.cuh"`, and nvcc gives the directory with `-Ikernels`; the remote working directory on Modal is the uploaded
-  `week7_qwen3_4B_cuTile/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
+  `week_04_05/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
 - The schema and the SQLAlchemy models are produced by Stage 1 and shared by all modules; no separate table is created for a single module
 - Qwen3MLP is the first module implemented; later modules use the four MLP files as the structural template and reuse code as much as possible
 - Shared files (from Stage 3):
@@ -117,16 +117,16 @@ This assignment only requires correctness, not performance; performance optimiza
 - No extra infrastructure such as debugging, provenance tracking or experiment tracking, and no abstractions for hypothetical future needs
 
 ## Git
-- The main branch of this assignment is `week7_qwen3_4B_cuTile` (not the repository default branch)
-- Each stage starts a new branch from the latest `week7_qwen3_4B_cuTile`, named `week7-stage-<N>-<name>`
-  (for example `week7-stage-2-mlp`)
-- The target (base) branch of a PR must be `week7_qwen3_4B_cuTile`, never the repository default branch
-- Never push directly to `week7_qwen3_4B_cuTile` or the repository default branch
-- Do not commit large files: model weights, generated .db databases and compiled artifacts (.so) are all in .gitignore (`week7_qwen3_4B_cuTile/.gitignore`;
+- The main branch of this assignment is `week_04_05` (not the repository default branch)
+- Each stage starts a new branch from the latest `week_04_05`, named `week_04_05-stage-<N>-<name>`
+  (for example `week_04_05-stage-13-rename`)
+- The target (base) branch of a PR must be `week_04_05`, never the repository default branch
+- Never push directly to `week_04_05` or the repository default branch
+- Do not commit large files: model weights, generated .db databases and compiled artifacts (.so) are all in .gitignore (`week_04_05/.gitignore`;
   .db files and compiled artifacts go in `build/`)
 
 ## Progress record
-- At the end of each stage, update `week7_qwen3_4B_cuTile/PROGRESS.md`:
+- At the end of each stage, update `week_04_05/PROGRESS.md`:
   the stage status (Not started / In progress / PR opened / Merged) and important decisions
 
 ## Handoff report

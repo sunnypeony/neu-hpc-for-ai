@@ -4,9 +4,9 @@ from pathlib import Path
 
 import modal
 
-# week7_qwen3_4B_cuTile/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
+# week_04_05/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
 # the project is imported and run from its root as locally (python -m <package>.<module>).
-WORKDIR = "/root/week7"
+WORKDIR = "/root/week_04_05"
 # Compiled libraries and programs and the test databases are in build/ (not committed).
 BUILD = f"{WORKDIR}/build"
 # Real checkpoints are cached across runs in a Modal Volume mounted at HF_HOME.

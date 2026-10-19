@@ -5,7 +5,7 @@ G. generation: qwen3_generate on the 4 test prompts in one batched run, against 
    use_cache=False, max_new_tokens=32) with HF bf16 and eager attention. Passes when every sequence has the same prompt
    ids, the same new token ids up to and including its first eos, and the same text.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
+Usage (from week_04_05/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
 """
 import json
 import subprocess

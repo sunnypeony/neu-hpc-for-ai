@@ -7,7 +7,7 @@ Every configuration is run once to warm up and then timed REPEATS times with a d
 the median is reported. Weight loading is not timed. This implementation runs first; its GPU memory is freed before HF
 (default attention implementation) is loaded. Prints the result tables in Markdown.
 
-Usage (from week7_qwen3_4B_cuTile/): python -m benchmark.benchmark build/libqwen3_model.so
+Usage (from week_04_05/): python -m benchmark.benchmark build/libqwen3_model.so
 """
 import gc
 import json

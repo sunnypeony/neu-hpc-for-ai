@@ -1,6 +1,6 @@
 """Compile modules/qwen3_rmsnorm.cu and run tests/run_rmsnorm.py against build/rmsnorm_test.db on a Modal GPU.
 
-Run from week7_qwen3_4B_cuTile/ after `python -m tests.generate_rmsnorm_test build/rmsnorm_test.db`:
+Run from week_04_05/ after `python -m tests.generate_rmsnorm_test build/rmsnorm_test.db`:
     modal run -m modal_jobs.modal_rmsnorm
 """
 import modal
