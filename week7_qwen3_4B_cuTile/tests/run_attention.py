@@ -1,14 +1,14 @@
 """Run the CUDA Tile attention on every eager_attention_forward and Qwen3Attention test case in the database and compare
 with the stored outputs.
 
-Usage: python run_attention.py attention_test.db libqwen3_attention.so
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_attention build/attention_test.db build/libqwen3_attention.so
 """
 import ctypes
 import sys
 
 import torch
 
-from runner import run_tests
+from tests.runner import run_tests
 
 # Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)); expected pad-query rows are 0 (runner.py).
 # HF rounds the scores, the softmax probabilities and the output to bf16 separately; the CUDA side keeps scores, the

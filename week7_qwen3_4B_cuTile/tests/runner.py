@@ -4,7 +4,7 @@ from safetensors.torch import load
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-import db
+from schema import db
 
 
 def load_sorted(data):

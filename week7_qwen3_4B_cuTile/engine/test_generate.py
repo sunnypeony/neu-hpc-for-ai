@@ -5,7 +5,7 @@ G. generation: qwen3_generate on the 4 test prompts in one batched run, against 
    use_cache=False, max_new_tokens=32) with HF bf16 and eager attention. Passes when every sequence has the same prompt
    ids, the same new token ids up to and including its first eos, and the same text.
 
-Usage: python test_generate.py qwen3_generate qwen3_tokenize Qwen/Qwen3-0.6B
+Usage (from week7_qwen3_4B_cuTile/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
 """
 import json
 import subprocess
@@ -15,8 +15,8 @@ import tempfile
 import torch
 from transformers import AutoTokenizer
 
-from server import checkpoint_dir, until_eos
-from test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
+from server.server import checkpoint_dir, until_eos
+from server.test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
 
 generate_path = sys.argv[1]
 tokenize_path = sys.argv[2]

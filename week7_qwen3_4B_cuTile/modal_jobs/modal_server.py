@@ -1,13 +1,13 @@
-"""Compile qwen3_model.cu on a Modal GPU and run test_server.py, or server.py on one prompt, with a real checkpoint
-(cached in the week7-hf-cache Modal Volume).
+"""Compile modules/qwen3_model.cu on a Modal GPU and run server/test_server.py, or server/server.py on one prompt, with a
+real checkpoint (cached in the week7-hf-cache Modal Volume).
 
 Run from week7_qwen3_4B_cuTile/:
-    modal run modal_server.py --model Qwen/Qwen3-0.6B                      # tests D and E; exit status is the result
-    modal run modal_server.py --model Qwen/Qwen3-4B --prompt "北京是中国的"   # generate text for one prompt
+    modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B                      # tests D and E; exit status is the result
+    modal run -m modal_jobs.modal_server --model Qwen/Qwen3-4B --prompt "北京是中国的"   # generate text for one prompt
 """
 import modal
 
-from modal_common import GPU, HF_HOME, TIMEOUT, compile_module, hf_cache, image, run_script
+from modal_jobs.modal_common import GPU, HF_HOME, TIMEOUT, compile_module, hf_cache, image, run_script
 
 app = modal.App("week7-qwen3-server", image=image)
 
@@ -16,8 +16,8 @@ app = modal.App("week7-qwen3-server", image=image)
 def run(model, prompt):
     lib = compile_module("model")
     if prompt:
-        return run_script(["server.py", lib, model, prompt])
-    return run_script(["test_server.py", lib, model])
+        return run_script(["server.server", lib, model, prompt])
+    return run_script(["server.test_server", lib, model])
 
 
 @app.local_entrypoint()

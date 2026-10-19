@@ -5,7 +5,7 @@ E. generation: server.generate against HF generate(do_sample=False, use_cache=Fa
    Passes when every sequence has the same token ids up to and including its first eos.
 HF fp32, HF bf16 and this implementation run one after another; each frees the GPU before the next.
 
-Usage: python test_server.py libqwen3_model.so Qwen/Qwen3-0.6B
+Usage (from week7_qwen3_4B_cuTile/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B
 """
 import gc
 import sys
@@ -13,10 +13,10 @@ import sys
 import torch
 from transformers import AutoTokenizer
 
-from attention_inputs import position_ids_for
-from runner import worst_ratio
-from server import Server, checkpoint_dir, until_eos
-from test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
+from server.server import Server, checkpoint_dir, until_eos
+from server.test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
+from tests.attention_inputs import position_ids_for
+from tests.runner import worst_ratio
 
 
 def free_gpu(name):

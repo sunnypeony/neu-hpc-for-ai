@@ -1,13 +1,13 @@
 """Run the CUDA Tile Qwen3RMSNorm on every Qwen3RMSNorm test case in the database and compare with the stored outputs.
 
-Usage: python run_rmsnorm.py rmsnorm_test.db libqwen3_rmsnorm.so
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_rmsnorm build/rmsnorm_test.db build/libqwen3_rmsnorm.so
 """
 import ctypes
 import sys
 
 import torch
 
-from runner import run_tests
+from tests.runner import run_tests
 
 # Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)).
 # HF rounds x * rstd to bf16 and then rounds weight * that to bf16 again; the CUDA side keeps

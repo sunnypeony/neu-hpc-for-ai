@@ -1,6 +1,6 @@
 """Generate Qwen3MLP test cases with random bf16 weights and store them in SQLite.
 
-Usage: python generate_mlp_test.py mlp_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_mlp_test build/mlp_test.db
 """
 import sys
 
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from transformers import Qwen3Config
 from transformers.models.qwen3.modeling_qwen3 import Qwen3MLP
 
-import db
+from schema import db
 
 # (hidden_size, intermediate_size): tile-aligned, not tile-aligned, several K tiles with a tail, Qwen3-4B.
 MODULE_SIZES = [(64, 128), (40, 104), (136, 328), (2560, 9728)]

@@ -1,13 +1,13 @@
 """Run the CUDA Tile rotary position embedding on every Qwen3RotaryEmbedding test case in the database and compare with the stored outputs.
 
-Usage: python run_rope.py rope_test.db libqwen3_rope.so
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_rope build/rope_test.db build/libqwen3_rope.so
 """
 import ctypes
 import sys
 
 import torch
 
-from runner import run_tests
+from tests.runner import run_tests
 
 # Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)).
 # HF rounds cos/sin to bf16 and rounds q * cos, rotate_half(q) * sin and their sum to bf16 separately; the CUDA side

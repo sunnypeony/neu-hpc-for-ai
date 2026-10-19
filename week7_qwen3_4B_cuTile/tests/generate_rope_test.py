@@ -1,6 +1,6 @@
 """Generate rotary position embedding test cases (Qwen3RotaryEmbedding followed by apply_rotary_pos_emb) and store them in SQLite.
 
-Usage: python generate_rope_test.py rope_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_rope_test build/rope_test.db
 """
 import sys
 
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from transformers import Qwen3Config
 from transformers.models.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding, apply_rotary_pos_emb
 
-import db
+from schema import db
 
 # (head_dim, rope_theta, q heads, k heads): Qwen3-4B, and a second configuration so that a hard-coded
 # head_dim or theta fails.

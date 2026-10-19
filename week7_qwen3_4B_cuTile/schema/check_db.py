@@ -8,7 +8,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-import db
+from schema import db
 
 fd, path = tempfile.mkstemp(suffix=".db")
 os.close(fd)

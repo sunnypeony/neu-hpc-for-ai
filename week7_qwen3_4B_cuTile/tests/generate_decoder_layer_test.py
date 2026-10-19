@@ -1,7 +1,7 @@
 """Generate Qwen3DecoderLayer test cases with random bf16 weights and store them in SQLite.
 Inputs hidden_states, position_ids, attention_mask; the expected output is the layer output hidden_states.
 
-Usage: python generate_decoder_layer_test.py decoder_layer_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
 """
 import sys
 
@@ -11,9 +11,9 @@ from sqlalchemy.orm import Session
 from transformers import Qwen3Config
 from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3RotaryEmbedding
 
-import db
-from attention_inputs import MASKS, additive_mask, padding_mask, position_ids_for, scale_pad
-from layer_init import init_decoder_layer
+from schema import db
+from tests.attention_inputs import MASKS, additive_mask, padding_mask, position_ids_for, scale_pad
+from tests.layer_init import init_decoder_layer
 
 # Qwen3-4B; Qwen3-0.6B (from its config.json); a small configuration with hidden_size != q heads * head_dim, groups = 2,
 # and hidden_size and intermediate_size not multiples of the tiles.

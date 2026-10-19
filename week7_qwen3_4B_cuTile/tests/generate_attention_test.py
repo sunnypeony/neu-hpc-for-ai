@@ -2,7 +2,7 @@
   eager_attention_forward: the fused attention alone (inputs query, key, value, attention_mask);
   Qwen3Attention: the whole module (inputs hidden_states, position_ids, attention_mask), random bf16 weights.
 
-Usage: python generate_attention_test.py attention_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_attention_test build/attention_test.db
 """
 import sys
 from types import SimpleNamespace
@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from transformers import Qwen3Config
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3RotaryEmbedding, eager_attention_forward
 
-import db
-from attention_inputs import MASKS, additive_mask, padding_mask, position_ids_for, scale_pad
+from schema import db
+from tests.attention_inputs import MASKS, additive_mask, padding_mask, position_ids_for, scale_pad
 
 # eager_attention_forward: (q heads, kv heads, head_dim) of Qwen3-4B, Qwen3-0.6B, and a groups=1 configuration.
 CORE_SIZES = [(32, 8, 128), (16, 8, 128), (4, 4, 64)]

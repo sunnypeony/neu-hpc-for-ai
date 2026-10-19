@@ -1,10 +1,14 @@
-"""Modal image, GPU and compile settings shared by every modal_<module>.py (toolchain validated by smoke_test/, see CLAUDE.md "工具链")."""
+"""Modal image, GPU and compile settings shared by every modal_jobs/modal_<module>.py (toolchain validated by smoke_test/, see CLAUDE.md "工具链")."""
 import subprocess
 from pathlib import Path
 
 import modal
 
+# week7_qwen3_4B_cuTile/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
+# the project is imported and run from its root as locally (python -m <package>.<module>).
 WORKDIR = "/root/week7"
+# Compiled libraries and programs and the test databases are in build/ (not committed).
+BUILD = f"{WORKDIR}/build"
 # Real checkpoints are cached across runs in a Modal Volume mounted at HF_HOME.
 HF_HOME = "/root/hf_cache"
 hf_cache = modal.Volume.from_name("week7-hf-cache", create_if_missing=True)
@@ -26,40 +30,44 @@ image = (
     )
     .pip_install("torch==2.14.1", "safetensors==0.8.0", "sqlalchemy>=2.0", "numpy", "transformers==5.20.1")
     .env({"HF_HOME": HF_HOME})
-    .add_local_python_source("modal_common")
-    .add_local_dir(Path(__file__).parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "docs", ".venv", "__debug__", ".DS_Store"])
+    .workdir(WORKDIR)
+    .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "docs", ".venv", "__debug__", ".DS_Store"])
 )
 GPU = "A10"
 TIMEOUT = 3600
 NVCC = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_80", "-shared", "-Xcompiler", "-fPIC"]
-# Executables (qwen3_generate.cu, qwen3_tokenize.cpp) link the tokenizer's static library.
+# Executables (engine/qwen3_generate.cu, engine/qwen3_tokenize.cpp) link the tokenizer's static library.
 NVCC_PROGRAM = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_80"]
+# The kernel headers are included by name: #include "<x>.cuh".
+INCLUDE_KERNELS = "-Ikernels"
 PROGRAM_FLAGS = [f"-I{TOKENIZERS_CPP}/include", f"-I{NLOHMANN_JSON}", f"-L{TOKENIZERS_CPP}/rust/target/release",
                  "-ltokenizers_c", "-ldl", "-lpthread", "-lm"]
 
 
 def compile_module(module):
-    """Compile qwen3_<module>.cu inside the Modal container; returns the path of the shared library."""
-    lib = f"/tmp/libqwen3_{module}.so"
-    subprocess.run(NVCC + [f"qwen3_{module}.cu", "-o", lib], cwd=WORKDIR, check=True)
+    """Compile modules/qwen3_<module>.cu inside the Modal container; returns the path of the shared library."""
+    lib = f"{BUILD}/libqwen3_{module}.so"
+    Path(BUILD).mkdir(exist_ok=True)
+    subprocess.run(NVCC + [INCLUDE_KERNELS, f"modules/qwen3_{module}.cu", "-o", lib], cwd=WORKDIR, check=True)
     return lib
 
 
 def compile_program(source):
-    """Compile the executable source (e.g. qwen3_generate.cu) inside the Modal container; returns its path."""
-    program = f"/tmp/{Path(source).stem}"
-    subprocess.run(NVCC_PROGRAM + [source, "-o", program] + PROGRAM_FLAGS, cwd=WORKDIR, check=True)
+    """Compile the executable source (e.g. engine/qwen3_generate.cu) inside the Modal container; returns its path."""
+    program = f"{BUILD}/{Path(source).stem}"
+    Path(BUILD).mkdir(exist_ok=True)
+    subprocess.run(NVCC_PROGRAM + [INCLUDE_KERNELS, source, "-o", program] + PROGRAM_FLAGS, cwd=WORKDIR, check=True)
     return program
 
 
 def run_script(args):
-    """Run python with args (script and its arguments) in the uploaded folder; returns its exit status."""
-    result = subprocess.run(["python"] + args, cwd=WORKDIR)
+    """Run python -m with args (module and its arguments) in the uploaded folder; returns its exit status."""
+    result = subprocess.run(["python", "-m"] + args, cwd=WORKDIR)
     return result.returncode
 
 
 def compile_and_run(module):
-    """Compile qwen3_<module>.cu and run run_<module>.py against <module>_test.db inside the Modal container.
-    Returns the exit status of run_<module>.py (0 iff all cases pass)."""
+    """Compile modules/qwen3_<module>.cu and run tests/run_<module>.py against build/<module>_test.db inside the Modal
+    container. Returns the exit status of run_<module>.py (0 iff all cases pass)."""
     lib = compile_module(module)
-    return run_script([f"run_{module}.py", f"{module}_test.db", lib])
+    return run_script([f"tests.run_{module}", f"{BUILD}/{module}_test.db", lib])

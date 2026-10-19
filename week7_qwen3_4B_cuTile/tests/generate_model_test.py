@@ -1,7 +1,7 @@
 """Generate Qwen3ForCausalLM (Qwen3Model + lm_head) test cases with random bf16 weights and store them in SQLite.
 Inputs input_ids, position_ids, attention_mask; the expected output is logits.
 
-Usage: python generate_model_test.py model_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_model_test build/model_test.db
 """
 import sys
 
@@ -10,9 +10,9 @@ from safetensors.torch import save
 from sqlalchemy.orm import Session
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-import db
-from attention_inputs import MASKS, padding_mask, position_ids_for
-from layer_init import init_decoder_layer, projections
+from schema import db
+from tests.attention_inputs import MASKS, padding_mask, position_ids_for
+from tests.layer_init import init_decoder_layer, projections
 
 # Qwen3-0.6B sizes (from its config.json); the small decoder layer configuration (hidden_size != q heads * head_dim,
 # groups = 2, hidden_size and intermediate_size not multiples of the tiles).

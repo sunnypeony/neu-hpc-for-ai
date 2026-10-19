@@ -1,6 +1,6 @@
 """Generate Qwen3RMSNorm test cases with random bf16 weights and store them in SQLite.
 
-Usage: python generate_rmsnorm_test.py rmsnorm_test.db
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.generate_rmsnorm_test build/rmsnorm_test.db
 """
 import sys
 
@@ -9,7 +9,7 @@ from safetensors.torch import save
 from sqlalchemy.orm import Session
 from transformers.models.qwen3.modeling_qwen3 import Qwen3RMSNorm
 
-import db
+from schema import db
 
 # (hidden_size, eps): q_norm / k_norm (head_dim), smaller than one tile and not a multiple of it,
 # several tiles with a tail and a different eps, Qwen3-4B input/post-attention/final norm.

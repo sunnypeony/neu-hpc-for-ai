@@ -1,12 +1,12 @@
 """Run the CUDA Tile Qwen3ForCausalLM forward on every Qwen3ForCausalLM test case in the database and compare the logits
 with the stored ones.
 
-Usage: python run_model.py model_test.db libqwen3_model.so
+Usage (from week7_qwen3_4B_cuTile/): python -m tests.run_model build/model_test.db build/libqwen3_model.so
 """
 import sys
 
-import model_lib
-from runner import run_tests
+from server import model_lib
+from tests.runner import run_tests
 
 # Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)) over valid rows; pad rows are not
 # compared but must be finite (runner.py).

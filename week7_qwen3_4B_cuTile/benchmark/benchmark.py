@@ -7,7 +7,7 @@ Every configuration is run once to warm up and then timed REPEATS times with a d
 the median is reported. Weight loading is not timed. This implementation runs first; its GPU memory is freed before HF
 (default attention implementation) is loaded. Prints the result tables in Markdown.
 
-Usage: python benchmark.py libqwen3_model.so
+Usage (from week7_qwen3_4B_cuTile/): python -m benchmark.benchmark build/libqwen3_model.so
 """
 import gc
 import json
@@ -18,8 +18,8 @@ import time
 import torch
 from transformers import AutoModelForCausalLM
 
-from attention_inputs import position_ids_for
-from server import Server, checkpoint_dir
+from server.server import Server, checkpoint_dir
+from tests.attention_inputs import position_ids_for
 
 MODEL = "Qwen/Qwen3-4B"
 FORWARD_SHAPES = [(batch, seq_len) for batch in (1, 4, 16) for seq_len in (128, 512, 2048)]
