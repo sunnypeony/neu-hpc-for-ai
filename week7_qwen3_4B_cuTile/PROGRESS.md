@@ -15,7 +15,7 @@
 | 7 | week7-stage-7-model | Qwen3ForCausalLM（Qwen3Model + lm_head）的批量前向（embedding、逐层 decoder layer、最后的 norm、lm_head），只用随机权重测试，输出 logits 与 HF 比对，测试存数据库 | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) | 已 merge |
 | 8 | week7-stage-8-generate | 推理服务（Python tokenizer）：真实权重（先 Qwen3-0.6B，后 Qwen3-4B）的单次 forward logits 与 HF 对比（在自回归生成之前完成）；然后是 batch、自回归 greedy 生成、与 HF generate 对比（任务明细见下） | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) | 已 merge |
 | 9 | week7-stage-9-tokenizer | C++ tokenizer 与自包含的生成程序：选用现成的 C++ tokenizer 库，用 HF tokenizer 校验 token ids；新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`，`server.py` 保持不变（任务明细见下） | [#15](https://github.com/sunnypeony/neu-hpc-for-ai/pull/15) | 已 merge |
-| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | | 未开始 |
+| 10 | week7-stage-10-benchmark | 性能测试：在不同 batch size 和序列长度下，对比本实现与 HF 的性能（任务明细见下） | PR_LINK | 已提 PR |
 | 11 | week7-stage-11-report | README 工作流指南和最终报告（任务明细见下） | | 未开始 |
 
 （阶段 3 之后的拆分是建议，可按需调整。）
@@ -36,13 +36,11 @@
 2. 用一组文本对比该库与 HF tokenizer 的 token ids（encode 和 decode 都要对比）
 3. 新增运行时不依赖 Python 的 C++ 生成程序 `qwen3_generate`（读取 checkpoint 目录、C++ tokenizer、C++ 读取 safetensors、生成流程与 `server.generate` 相同），与 HF generate 对比；`server.py` 保持不变
 
-阶段 10 `week7-stage-10-benchmark`：
-1. 在 Modal GPU 上，对多组 batch size × 序列长度（prompt 长度和 max_new_tokens）测量本实现与 HF 的性能
-2. 指标：单次 forward 延迟、端到端生成耗时、吞吐（tokens/s）、显存占用
-3. HF 基线（同一 GPU、同一 dtype，注明 attention 实现方式）：
-   - 单次 forward 延迟：本实现与 HF 直接对比
-   - 端到端生成耗时：HF 分别用 `use_cache=True` 和 `use_cache=False` 各测一次（本实现不用 KV cache），报告中分开呈现
-4. 结果写入表格和图表，记录 GPU 型号、CUDA 版本、dtype 等测试条件
+阶段 10 `week7-stage-10-benchmark`（按阶段 10 的指令执行，替代原计划中的 `use_cache=True` 对比、显存和图表）：
+1. Qwen/Qwen3-4B，bf16，Modal A100-80GB；HF 默认加载（不指定 attn_implementation）
+2. 单次 forward 延迟：随机 token ids，无 padding，batch ∈ {1, 4, 16} × seq_len ∈ {128, 512, 2048}；本实现 `Server.forward`，HF `model(input_ids)`
+3. 生成耗时：随机 prompt，长度 128，batch ∈ {1, 4, 16}，固定 32 个新 token，两边禁用 eos；本实现 `Server.generate_ids`，HF `generate(use_cache=False)`；报告总耗时和 tokens/s
+4. 每个配置预热 1 次、测 3 次取中位数，计时前后设备同步；结果表写入 `benchmark_results.md`
 
 阶段 11 `week7-stage-11-report`：
 1. 编写 `week7_qwen3_4B_cuTile/README.md` 工作流指南：环境与 Modal 配置、生成测试数据、编译、运行单模块测试、端到端生成、benchmark 的具体命令
@@ -156,6 +154,9 @@
 - 阶段 9：`qwen3_generate` 输出每条 prompt 一行 JSON：`prompt_ids`、`ids`（新 token，到第一个 eos（含）为止）、`text`（`ids` 去掉特殊 token 后的解码，与 `server.generate` 一致）。encode 用 `add_special_tokens=1`，与 HF `tokenizer(text)` 的默认值相同（Qwen3 不会加 token）
 - 阶段 9：`qwen3_generate` 读取 checkpoint 目录中的所有 `*.safetensors`（与 `server.py` 相同；分片 checkpoint 的每个分片都是一个 `*.safetensors`，不需要读 index 文件）；scale 用 `pow((double)head_dim, -0.5)` 再转 float，与 `model_lib.forward` 经 ctypes 传入的值相同
 - 阶段 9：Qwen3ForCausalLM 的 `embedding_kernel` 和调用序列移入 `model.cuh`（`launch_qwen3_model`），`qwen3_model.cu` 只保留 `extern "C"` 包装；测试 prompt 和 HF 参考模型移入 `test_inputs.py`
+- 阶段 10：benchmark 只在 `modal_benchmark.py` 中使用 A100-80GB（sm_80），其他测试仍用 A10（CLAUDE.md“工具链”）
+- 阶段 10：为了用随机 token ids 生成并禁用 eos，`Server.generate` 拆出 `generate_ids(input_ids, attention_mask, max_new_tokens, eos_token_ids)`（eos 列表为空时不提前停止）；`generate` 的行为不变（重跑 0.6B 的 D、E：比值 1.205、E 4 / 4）。HF 一侧把 `generation_config.eos_token_id` 设为 None，并用 `do_sample=False`（checkpoint 的 generation_config 默认 `do_sample=True`）
+- 阶段 10：计时口径：本实现的 forward 计时包含 `Server.forward` 内的输入拷贝到 GPU 和中间缓冲区分配（生成时每一步都是如此）；HF 的 forward 输入预先放在 GPU 上，`model(input_ids)` 按默认设置（`use_cache=True`，会建 DynamicCache）。两边都计算所有位置的 logits
 - 阶段 0：PR #4（把 CLAUDE.md 移到仓库根目录的方案）与“只在 `week7_qwen3_4B_cuTile/` 内工作”的约定冲突，已关闭，未合并
 
 ## 阶段 2 产出
@@ -249,6 +250,13 @@
 - 2026-10-19 `modal run modal_generate.py`（A10），本地退出码均为 0：
   - F（两个模型各 13 条，共用同一个 tokenizer.json 的内容）：13 / 13 encode 与 decode 都一致。文本：英文、中文、中英混合、"1234567"（7 个 token，逐位）、带小数/日期/千分位的数字串、连续空格/换行/制表符/`\r\n`、纯空格、emoji（含肤色修饰和旗帜）、中英文标点、文本中的 `<|im_start|>`、`<|im_end|>`、`<|endoftext|>`、`<think>`、`</think>`（各为单个 token）、apply_chat_template（system + user，enable_thinking=False）的完整 chat 文本、分解形式的 "cafe\u0301"（经 NFC 后 2 个 token）、空字符串
   - G：4 条 prompt 一次运行批量生成，0.6B 与 4B 都是 4 / 4 条 prompt ids、新 token ids、文本与 HF generate（bf16、eager、use_cache=False）完全一致；chat prompt 分别在第 2 步（“北京”）和第 3 步（“北京。”）生成 eos，其他三条生成满 32 步；生成文本与阶段 8 的 E 相同
+
+## 阶段 10 产出
+- 阶段 9 遗留项：PROGRESS.md 中阶段 9 改为已 merge
+- `benchmark.py`、`modal_benchmark.py`、`benchmark_results.md`（完整结果表）；`server.py` 拆出 `generate_ids`
+- 2026-10-19 `modal run modal_benchmark.py`（NVIDIA A100-SXM4-80GB，HF `sdpa`），本地退出码 0。摘要：
+  - 单次 forward：本实现比 HF 慢 4.6×（1×128）到 45×（16×2048）；序列越长、batch 越大差距越大。本实现耗时大致与 token 数成正比，seq_len 2048 时还要加上 attention 的平方项（1×2048 为 4.29 s，1×512 为 0.73 s）；HF 在小输入时约 45 ms，受固定开销限制
+  - 生成 32 个 token（prompt 128，两边都不用 KV cache）：本实现 4.3 / 5.5 / 6.2 tokens/s（batch 1 / 4 / 16），HF 23.2 / 93.4 / 137.0 tokens/s；耗时比 5.4× / 16.9× / 21.9×
 
 ## 待解决
 - 未确认事项：CHEATSHEET 中其余标 ⚠ 的写法（bf16 的加载、`transpose`、mma、存储已在阶段 2 验证）
