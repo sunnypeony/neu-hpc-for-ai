@@ -1,6 +1,6 @@
 """Generate rotary position embedding test cases (Qwen3RotaryEmbedding followed by apply_rotary_pos_emb) and store them in SQLite.
 
-Usage (from week_04_05/): python -m tests.generate_rope_test build/rope_test.db
+Usage (from week_07/): python -m tests.generate_rope_test build/rope_test.db
 """
 import sys
 

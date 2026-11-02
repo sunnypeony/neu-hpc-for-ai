@@ -1,6 +1,6 @@
 """Run the CUDA Tile rotary position embedding on every Qwen3RotaryEmbedding test case in the database and compare with the stored outputs.
 
-Usage (from week_04_05/): python -m tests.run_rope build/rope_test.db build/libqwen3_rope.so
+Usage (from week_07/): python -m tests.run_rope build/rope_test.db build/libqwen3_rope.so
 """
 import ctypes
 import sys

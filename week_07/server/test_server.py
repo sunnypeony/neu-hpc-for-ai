@@ -5,7 +5,7 @@ E. generation: server.generate against HF generate(do_sample=False, use_cache=Fa
    Passes when every sequence has the same token ids up to and including its first eos.
 HF fp32, HF bf16 and this implementation run one after another; each frees the GPU before the next.
 
-Usage (from week_04_05/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B
+Usage (from week_07/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B
 """
 import gc
 import sys

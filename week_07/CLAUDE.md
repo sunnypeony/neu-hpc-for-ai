@@ -1,15 +1,19 @@
 # Project rules
 
 ## Goal
-Implement a batched inference engine for Qwen3 in CUDA Tile C++ (an HPC course assignment), built from scratch.
+Follow-up assignment of `week_04_05` (an HPC course assignment): on top of the existing Qwen3 inference engine in CUDA Tile C++,
+implement three optimizations — a KV cache, PagedAttention and continuous batching — and measure them on an H100 with AIPerf,
+comparing vLLM and our server (Qwen/Qwen3-4B), our server both without and with the optimizations.
 Reference implementation: modeling_qwen3.py of HF transformers.
-This assignment only requires correctness, not performance; performance optimization is left to later assignments.
+Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen/Qwen3-4B.
 
 ## Repository and directory scope
-- This repository contains several course assignments. Everything for this assignment is in the `week_04_05/` folder
-- Only add or modify files inside `week_04_05/`; do not change the folders of other assignments or the files at the repository root
-- All commands (test generation, compilation, Modal runs) use `week_04_05/` as the working directory
-- Modal scripts mount only the `week_04_05/` folder, not the whole repository
+- This repository contains several course assignments. Everything for this assignment is in the `week_07/` folder
+  (a plain copy of `week_04_05/` at the start of the assignment, see PROGRESS.md)
+- Only add or modify files inside `week_07/`; do not change the folders of other assignments or the files at the repository root
+- `week_04_05/` is read-only: never modify it
+- All commands (test generation, compilation, Modal runs) use `week_07/` as the working directory
+- Modal scripts mount only the `week_07/` folder, not the whole repository
 
 ## CUDA Tile C++ reference material (important)
 - CUDA Tile C++ is a new API added only in CUDA 13.3; your training data very likely has no accurate knowledge of it
@@ -20,18 +24,22 @@ This assignment only requires correctness, not performance; performance optimiza
 
 ## Toolchain
 - Compilation and execution both happen on Modal GPUs (there is no local GPU)
-- The Modal image, CUDA version, GPU model and compile command follow the configuration validated by the first step of Stage 2 (the vector add smoke test), recorded below in this section
-- Configuration validated by the Stage 2 vector add smoke test (2026-10-18; the smoke test directory was removed in Stage 12 and can be found in the git history):
+- The Modal image, CUDA version, GPU model and compile command follow the configuration validated by Stage 0 step 3 of this assignment (H100 regression),
+  recorded below in this section; it is the `week_04_05` configuration (validated by its Stage 2 vector add smoke test, 2026-10-18) with the GPU changed to H100
+  and the target architecture changed to sm_90
+- Validation status: CUDA Tile code generation is documented for every architecture ≥ sm_80 (`docs/cutile/official/nvcc/tile-compilation-in-cuda.md`);
+  the H100 regression of Stage 0 step 3 has not run yet (see PROGRESS.md); until it passes, the configuration below is not validated
+- Configuration:
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
     pip installs `torch==2.14.1` (ships its own CUDA 13.0 runtime), `safetensors==0.8.0`, `sqlalchemy>=2.0`, `numpy`
   - CUDA version: 13.4 (image 13.4.3, nvcc V13.4.92); driver 610.57.04
-  - GPU: Modal `gpu="A10"` (has been assigned both NVIDIA A10G and NVIDIA A10, both sm_86, both work)
+  - GPU: Modal `gpu="H100"` (`modal_common.GPU`, sm_90) for every Modal script; `week_04_05` used `A10` (sm_86) and, for the benchmark, `A100-80GB` (sm_80)
   - Compile command:
-    `nvcc --enable-tile -std=c++20 -arch=sm_80 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
+    `nvcc --enable-tile -std=c++20 -arch=sm_90 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
   - The `.so` is called through ctypes; the `extern "C"` wrapper functions return `cudaError_t` (0 means success)
   - `sqlite3.sqlite_version` in the image is 3.44.2 (≥ 3.37)
 - Compile command for executables (from Stage 9: `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`) (`modal_jobs/modal_common.compile_program`):
-  `nvcc --enable-tile -std=c++20 -arch=sm_80 -Ikernels engine/<x> -o build/<x without extension> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
+  `nvcc --enable-tile -std=c++20 -arch=sm_90 -Ikernels engine/<x> -o build/<x without extension> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
   -L/opt/tokenizers-cpp/rust/target/release -ltokenizers_c -ldl -lpthread -lm`
 - The C++ tokenizer and the JSON library are fetched at pinned versions when the Modal image is built (`modal_jobs/modal_common.py`) and are not committed to the repository:
   - mlc-ai/tokenizers-cpp, commit `c586c52f93f7b060753bd2388eb96a105cb7374d`, cloned to `/opt/tokenizers-cpp`;
@@ -39,27 +47,33 @@ This assignment only requires correctness, not performance; performance optimiza
     `cargo build --release` in `rust/` to get the static library `libtokenizers_c.a`; programs use its C API (`include/tokenizers_c.h`) through `engine/tokenizer.h`
   - The single header `json.hpp` of nlohmann/json v3.11.3 (GitHub release), placed at `/opt/nlohmann/nlohmann/json.hpp`
   - The executables do not depend on Python at run time (the tokenizer library is linked statically)
-- For benchmarks (from Stage 10), only `modal_jobs/modal_benchmark.py` uses Modal `gpu="A100-80GB"` (sm_80, consistent with `-arch=sm_80`);
-  the other module tests and the end-to-end tests still use `modal_common.GPU` (A10)
+- The `week_04_05` benchmark `modal_jobs/modal_benchmark.py` also uses `modal_common.GPU` (H100): sm_90 binaries do not run on an A100
+- vLLM and AIPerf (from Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
+  `vllm==0.32.0` installed with uv), not mixed with our image; `aiperf==0.13.0` is installed in a separate venv (`/opt/aiperf`) of that image;
+  `vllm serve` and `aiperf profile` run in the same H100 container and AIPerf connects to `localhost`;
+  AIPerf uses the completions endpoint with streaming, `--extra-inputs '{"ignore_eos": true, "temperature": 0}'` and `--tokenizer` set to the same Qwen3 model;
+  its output files are copied to `build/aiperf/<server>-<model>/` (not committed)
 - Using the modal client in a cloud session (through an HTTPS proxy) requires `pip install 'modal[api-proxy-support]'`
 
 ## Workflow (every module follows this process)
 1. `tests/generate_<module>_test.py`: run the HF module with random weights and write to SQLite according to the schema (`build/<module>_test.db`)
 2. `modules/qwen3_<module>.cu`: the CUDA Tile C++ implementation, compiled into a shared library (`build/libqwen3_<module>.so`)
 3. `tests/run_<module>.py`: call the shared library and compare with the expected outputs in the database
-4. `modal_jobs/modal_<module>.py`: compile and run the test on a Modal GPU
+4. `modal_jobs/modal_<module>.py`: generate the database, compile and run the test on a Modal GPU (from Stage 0 of this assignment the database is
+   generated in the Modal container by `modal_common.compile_and_run`, which deletes and regenerates `build/<module>_test.db` before the test; the local
+   `build/` is not uploaded)
 - Directories (from Stage 11): the files of a new module go into: reusable kernels and call sequences in `kernels/<module>.cuh`, the `extern "C"` wrapper in
   `modules/qwen3_<module>.cu`, the generator and the runner in `tests/` (`generate_<module>_test.py`, `run_<module>.py`; input construction shared by
   generators also goes in `tests/`), the Modal script in `modal_jobs/modal_<module>.py`; the schema and the SQLAlchemy models are in `schema/`,
   the inference server in `server/`, the C++ tokenizer and the self-contained programs in `engine/`, benchmarks in `benchmark/`; compiled artifacts (`.so`, executables)
   and generated `.db` files all go in `build/` (ignored by `.gitignore`, not committed)
-- How to run (from Stage 11): all commands use `week_04_05/` as the working directory; run `mkdir -p build` before running commands
+- How to run: all commands use `week_07/` as the working directory; run `mkdir -p build` before running commands
   (`build/` is ignored by `.gitignore` and does not exist after a fresh checkout, so the generators cannot create `build/<module>_test.db`;
   on the remote side `modal_common.compile_module` / `compile_program` create it before compiling); Python scripts are always run with `python -m <directory>.<file name>`
   (e.g. `python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so`, `modal run -m modal_jobs.modal_mlp`),
   imports across directories start from the assignment root (e.g. `from schema import db`, `from tests.runner import run_tests`), and `sys.path` is not modified;
   `.cu` files include kernel headers with `#include "<x>.cuh"`, and nvcc gives the directory with `-Ikernels`; the remote working directory on Modal is the uploaded
-  `week_04_05/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
+  `week_07/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
 - The schema and the SQLAlchemy models are produced by Stage 1 and shared by all modules; no separate table is created for a single module
 - Qwen3MLP is the first module implemented; later modules use the four MLP files as the structural template and reuse code as much as possible
 - Shared files (from Stage 3):
@@ -92,41 +106,50 @@ This assignment only requires correctness, not performance; performance optimiza
   The three ratios go into the handoff report and PROGRESS.md. Analysis scripts are not committed.
 
 ## Hard requirements
-- All model computation is done in CUDA Tile kernels; torch/cuBLAS must not be called for model computation
-- Attention must be a single fused kernel (flash attention, online softmax)
+- All model computation is done in our own CUDA Tile kernels (including kernels newly written or extended for this assignment);
+  vLLM, FlashInfer, cuBLAS or torch must not be used for model computation
+- Attention (including the paged version) must be a single fused kernel (online softmax)
 - All modules support batching (a batch dimension + padding mask)
 - Single-module tests use random weights; end-to-end tests first use the real Qwen/Qwen3-0.6B weights, and finally Qwen/Qwen3-4B
 - When generating reference data, HF uses attn_implementation="eager"
 
 ## Inference and text generation
-- No KV cache is implemented (a KV cache is a performance optimization, not needed for this assignment)
-- Autoregressive text generation must be implemented: take a text prompt as input, generate tokens one by one, and finally decode them into text
-- Generation method: for every generated token, rerun a full forward over the complete sequence (prompt + tokens generated so far),
-  take the logits of the last position, choose the next token with greedy (argmax), and append it to the end of the sequence;
-  until eos is reached or max_new_tokens is reached
-- Without a KV cache there is no distinction between prefill and decode phases; every step is the same full forward
-- `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program and `server/server.py` is the Python inference server; both use the same generation process
-- When sequences in a batch have different lengths, use left padding + an attention mask; once a sequence has generated eos,
-  later steps are filled with pad and no longer counted in the result
-- Two comparisons against HF: the logits of one forward (the error of this implementation vs HF fp32 does not exceed 2 times that of HF bf16 vs fp32),
-  and the generation result of HF generate(do_sample=False, use_cache=False) (token ids and text)
+- Autoregressive text generation: take a text prompt as input, generate tokens one by one, and finally decode them into text;
+  the generation method is greedy (argmax of the logits of the last position), until eos or max_new_tokens
+- The server supports several modes:
+  - `baseline`: the behaviour of `week_04_05` — static batch, left padding + attention mask, every step reruns a full forward over the complete
+    sequence (prompt + tokens generated so far); once a sequence has generated eos, later steps are filled with pad and not counted in the result.
+    Its code path stays unchanged; it is the "no optimization" reference
+  - `kv`: KV cache (prefill, then decode steps that process only the new token)
+  - `paged`: KV cache + PagedAttention (the KV cache stored in fixed-size blocks, a block table per sequence)
+  - `full`: `paged` + continuous batching (sequences join and leave the running batch at every step)
+- Every mode is compared with HF: the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
+  exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
+- `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program of `week_04_05` (baseline generation process)
+
+## Server
+- An OpenAI-compatible HTTP server implemented in Python (in `server/`); it may use the HF tokenizer
+- AIPerf talks to it (and to vLLM) through the completions endpoint with streaming
 
 ## Code style
 - Short, plain, readable; one assignment per line; no extra defensive checks
 - This is a controlled pipeline on data we generate ourselves; trust the data format and do not add redundant validation
 - No extra infrastructure such as debugging, provenance tracking or experiment tracking, and no abstractions for hypothetical future needs
+- Exception: the server may have an optional per-step log (prefill or decode, number of sequences in the batch, time of the step, number of KV blocks
+  in use) to analyse performance bottlenecks
 
 ## Git
-- The main branch of this assignment is `week_04_05` (not the repository default branch)
-- Each stage starts a new branch from the latest `week_04_05`, named `week_04_05-stage-<N>-<name>`
-  (for example `week_04_05-stage-13-rename`)
-- The target (base) branch of a PR must be `week_04_05`, never the repository default branch
-- Never push directly to `week_04_05` or the repository default branch
-- Do not commit large files: model weights, generated .db databases and compiled artifacts (.so) are all in .gitignore (`week_04_05/.gitignore`;
+- The main branch of this assignment is `week_07` (not the repository default branch)
+- Each stage starts a new branch from the latest `week_07`, named `week_07-stage-<N>-<name>`
+  (for example `week_07-stage-0-setup`)
+- The target (base) branch of a PR must be `week_07`, never the repository default branch
+- Never push directly to `week_07` or the repository default branch
+- `week_04_05/` and the `week_04_05` branch are read-only
+- Do not commit large files: model weights, generated .db databases, compiled artifacts (.so) and AIPerf outputs are all in .gitignore (`week_07/.gitignore`;
   .db files and compiled artifacts go in `build/`)
 
 ## Progress record
-- At the end of each stage, update `week_04_05/PROGRESS.md`:
+- At the end of each stage, update `week_07/PROGRESS.md`:
   the stage status (Not started / In progress / PR opened / Merged) and important decisions
 
 ## Handoff report

@@ -1,6 +1,6 @@
 """Generate Qwen3MLP test cases with random bf16 weights and store them in SQLite.
 
-Usage (from week_04_05/): python -m tests.generate_mlp_test build/mlp_test.db
+Usage (from week_07/): python -m tests.generate_mlp_test build/mlp_test.db
 """
 import sys
 

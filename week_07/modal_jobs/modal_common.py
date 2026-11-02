@@ -4,9 +4,9 @@ from pathlib import Path
 
 import modal
 
-# week_04_05/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
+# week_07/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
 # the project is imported and run from its root as locally (python -m <package>.<module>).
-WORKDIR = "/root/week_04_05"
+WORKDIR = "/root/week_07"
 # Compiled libraries and programs and the test databases are in build/ (not committed).
 BUILD = f"{WORKDIR}/build"
 # Real checkpoints are cached across runs in a Modal Volume mounted at HF_HOME.
@@ -31,13 +31,13 @@ image = (
     .pip_install("torch==2.14.1", "safetensors==0.8.0", "sqlalchemy>=2.0", "numpy", "transformers==5.20.1")
     .env({"HF_HOME": HF_HOME})
     .workdir(WORKDIR)
-    .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "docs", ".venv", "__debug__", ".DS_Store"])
+    .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "build", "docs", ".venv", "__debug__", ".DS_Store"])
 )
-GPU = "A10"
+GPU = "H100"
 TIMEOUT = 3600
-NVCC = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_80", "-shared", "-Xcompiler", "-fPIC"]
+NVCC = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_90", "-shared", "-Xcompiler", "-fPIC"]
 # Executables (engine/qwen3_generate.cu, engine/qwen3_tokenize.cpp) link the tokenizer's static library.
-NVCC_PROGRAM = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_80"]
+NVCC_PROGRAM = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_90"]
 # The kernel headers are included by name: #include "<x>.cuh".
 INCLUDE_KERNELS = "-Ikernels"
 PROGRAM_FLAGS = [f"-I{TOKENIZERS_CPP}/include", f"-I{NLOHMANN_JSON}", f"-L{TOKENIZERS_CPP}/rust/target/release",
@@ -67,7 +67,14 @@ def run_script(args):
 
 
 def compile_and_run(module):
-    """Compile modules/qwen3_<module>.cu and run tests/run_<module>.py against build/<module>_test.db inside the Modal
-    container. Returns the exit status of run_<module>.py (0 iff all cases pass)."""
+    """Generate build/<module>_test.db with tests/generate_<module>_test.py, compile modules/qwen3_<module>.cu and run
+    tests/run_<module>.py against the database, all inside the Modal container. Returns the exit status of the generator
+    if it fails, otherwise that of run_<module>.py (0 iff all cases pass)."""
     lib = compile_module(module)
-    return run_script([f"tests.run_{module}", f"{BUILD}/{module}_test.db", lib])
+    database = Path(f"{BUILD}/{module}_test.db")
+    # The generators append to an existing database.
+    database.unlink(missing_ok=True)
+    status = run_script([f"tests.generate_{module}_test", str(database)])
+    if status:
+        return status
+    return run_script([f"tests.run_{module}", str(database), lib])
