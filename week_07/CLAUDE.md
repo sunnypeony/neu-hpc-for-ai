@@ -125,6 +125,10 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `tests/kv_attention_inputs.py` (configurations, cases and the HF DynamicCache reference, shared by the kv and paged generators).
     Pool layout per layer: K and V (num_blocks, kv_heads, KV_BLOCK, head_dim) bf16, views of one (num_layers, 2, num_blocks, ...) allocation; only
     valid tokens are stored, logical slot = position id; block table (rows, max_blocks) int32
+  - Continuous batching (from Stage 4 of week_07): `server.Sequence` (one request: prompt ids, max_tokens, ignore_eos, emit callback, block table,
+    context, reservation) and `server.Scheduler` (iteration-level scheduling on `server.kv_blocks`, `step()` = admission, prefill, decode, finish),
+    used by `http_server.run_continuous` (with `sequence_of`) and by the staggered-arrival test of `server/test_server.py` (mode full); no new kernel
+    (prefill and decode go through `model_lib.forward_paged`); `Server.log_line` (one step-log line, `Server.log_step` uses it)
   - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
   - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -151,7 +155,8 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - `kv`: KV cache (prefill, then decode steps that process only the new token)
   - `paged`: KV cache + PagedAttention (the KV cache stored in fixed-size blocks, a block table per sequence)
   - `full`: `paged` + continuous batching (sequences join and leave the running batch at every step)
-- Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L; paged with a pool of 64 blocks): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
+- Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L; paged and full with a pool of 64 blocks; full on
+  staggered arrivals, every request against HF on its prompt alone): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
 - Near-tie rule for generation comparisons (from Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
@@ -160,15 +165,16 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 
 ## Server
 - An OpenAI-compatible HTTP server implemented in Python (`server/http_server.py`, FastAPI + uvicorn); it uses the HF tokenizer
-- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv|paged --max-batch-size 4 --port 8000 [--log-steps]
-  [--num-kv-blocks 256]`; the model (and in paged mode the block pool of `--num-kv-blocks` blocks) is loaded before the port opens
+- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv|paged|full --max-batch-size 4 --port 8000 [--log-steps]
+  [--num-kv-blocks 256]`; the model (and in paged and full modes the block pool of `--num-kv-blocks` blocks) is loaded before the port opens
 - Modes: `baseline` (`Server.generate_ids`) and `kv` (`Server.generate_ids_kv`: one prefill over the padded prompts, then decode steps of one token per
   row at cache slot prompt_len + t, positions as in baseline) and `paged` (`Server.generate_ids_paged`: the KV cache in the block pool; prefill
   stores only the valid prompt tokens, blocks_for(prompt length) blocks per row; decode runs only the rows still generating and takes a new block
   when a row crosses a block boundary; a row's blocks are released as soon as it finishes); all use the static-batch scheduling below
 - `--log-steps` (the per-step log exception of "Code style"): one line per step, `step prefill|decode seqs <rows still generating> time <ms>`;
   in baseline the first step is called prefill and the others decode, although every step recomputes the whole sequence; paged appends
-  `kv_blocks <blocks in use at the end of the step>`, and prints `admission: ...` when a request waits for free blocks
+  `kv_blocks <blocks in use at the end of the step>`, and prints `admission: ...` when a request waits for free blocks; full logs one prefill
+  line (`seqs` = sequences admitted, `running <sequences already running>`) and one decode line (`seqs` = sequences decoded) per iteration
 - Endpoints: `GET /health` (200 once the model is loaded); `POST /v1/completions`
 - Fields of `/v1/completions` (only what AIPerf 0.13.0 sends and reads):
   - request: `prompt` (a single string), `max_tokens` (default 16), `stream`, `ignore_eos`, `stream_options.include_usage`;
@@ -187,6 +193,16 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 - Admission in paged mode: a request joins the batch only if the free blocks cover blocks_for(prompt tokens + max_tokens) for it and for the
   requests admitted before it; otherwise it (and everything after it, FIFO) stays in the queue for the next batch; no preemption. A request that
   needs more blocks than the whole pool gets HTTP 400
+- Continuous batching (full, `server.Scheduler`, engine thread `http_server.run_continuous`): before every iteration the requests that arrived
+  are queued; one iteration is
+  1. admission: waiting requests in arrival order (FCFS) join while fewer than `--max-batch-size` are running and the blocks not reserved by
+     running sequences cover the next request's blocks_for(prompt tokens + max_tokens); the first that does not fit stops the admission (no
+     preemption, no skipping);
+  2. prefill: the admitted requests in one left-padded batch (as paged), giving each its first token;
+  3. decode: every running sequence, including the ones just prefilled, one token at its own position / context (block tables, seq_lens);
+     a new block when a sequence crosses a block boundary;
+  4. a sequence at eos (unless ignore_eos) or max_tokens leaves at once and its blocks are released.
+  Every token is pushed to its request as soon as its step is done
 - AIPerf talks to it (and to vLLM) through the completions endpoint with streaming (`modal_jobs/modal_server_aiperf.py`)
 
 ## Code style

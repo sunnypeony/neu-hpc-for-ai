@@ -13,8 +13,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | Merged |
 | 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | Merged |
 | 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
-| 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | PR opened |
-| 4 | | Continuous batching (`full` mode) | | Not started |
+| 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | Merged |
+| 4 | week_07-stage-4-full | Continuous batching (`full` mode) | (see the PR of `week_07-stage-4-full`) | PR opened |
 | 5 | | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | Not started |
 | 6 | | Documentation (README rewritten) and submission | | Not started |
 
@@ -177,6 +177,39 @@ Status values: Not started / In progress / PR opened / Merged.
 - Block pool memory: Qwen3-0.6B 7 MiB per block (64 tokens × 112 KiB), 256 blocks 1.75 GiB (1,879,048,192 bytes); Qwen3-4B 9 MiB per block
   (36 layers), 64 blocks (test_server) 576 MiB
 
+## Stage 4 output
+- `server.Sequence`, `server.Scheduler` (admission, prefill, decode, finish per iteration), `http_server.run_continuous`, `--mode full`;
+  `Server.log_line`; no kernel change, baseline / kv / paged code paths unchanged (`log_step` now prints through `log_line`, same text)
+- `test_server.py` mode full: 7 requests (4 test prompts with max_tokens 32, 12, 32, 20; the 60 / 64 / 110-token block-boundary prompts with 32),
+  request k joins before iteration 3k, batch 4, 64 blocks; `test_http.py`: a staggered-arrival group (the same 7 prompts, one every 0.4 s)
+- Tests on Modal H100 (2026-11-02):
+  - Regression: every module test, D / E / L in baseline, kv, paged, F / G identical to Stage 3; H in the three static modes identical to Stage 3
+    up to the new staggered group, which passes 7 / 7 in each
+  - full, Qwen3-0.6B, staggered offline test: D 0.928; E 7 / 7: requests 0 (near tie at step 26, gap 0.125), 1 (near tie at step 3, 0.125),
+    5 and 6 (near ties at steps 17 and 22, gap 0, as in Stage 3), the others identical to HF; request 2 ends at eos after 2 tokens, request 1 at
+    max_tokens 12, request 3 at 20; L PASS, worst request 0 step 19, ratio 1.234. The step log shows every request joining while others decode
+    (`prefill seqs 1 ... running 1 / 2 / 3`), decode batches of 1–4, blocks growing at the boundaries and released at the end
+  - full, HTTP (256 blocks): H 23 / 23 PASS (9 concurrent, the mixed-max_tokens group, the boundary group, the staggered group), 14 prefill lines
+    with running > 0, e.g.
+    `step prefill seqs 1 time 121.73 ms kv_blocks 1 running 0` / `step decode seqs 1 ...` / `step prefill seqs 3 time 39.99 ms kv_blocks 4
+    running 1` / `step decode seqs 4 ...` / `step prefill seqs 1 time 40.39 ms kv_blocks 4 running 3`
+  - full, few blocks (`--num-kv-blocks 4`): H 23 / 23 PASS; 104 `admission:` lines in 4 waiting periods, e.g. the 110-token request (needs 3,
+    2 not reserved) waits at the head of the queue (FCFS, the 64-token request behind it waits too); when the running sequence ends
+    (`decode seqs 1 ... kv_blocks 0`) the next iteration admits it (`prefill seqs 1 ... kv_blocks 2 running 0`)
+  - full, Qwen3-4B, staggered offline test: D 0.444, E 7 / 7 all identical to HF, L PASS, worst request 6 (110-token prompt) step 8, ratio 1.290
+- AIPerf (Qwen3-0.6B, Stage 1 workload, `--log-steps`):
+
+  | | baseline | kv | paged | full | vLLM |
+  |---|---|---|---|---|---|
+  | TTFT avg / p50 / p99 (ms) | 3876.6 / 3419.9 / 5991.5 | 2531.9 / 2571.9 / 2761.1 | 2548.6 / 2596.7 / 2752.7 | 112.4 / 114.5 / 144.1 | 30.41 / 29.64 / 41.37 |
+  | ITL avg / p50 / p99 (ms) | 83.13 / 93.23 / 95.35 | 41.36 / 42.07 / 43.00 | 41.39 / 41.93 / 42.90 | 44.80 / 45.08 / 45.62 | 2.179 / 2.178 / 2.354 |
+  | Output throughput (tokens/s) | 27.5 | 49.0 | 48.8 | 87.1 | 1505.2 |
+  | Request throughput (requests/s) | 0.430 | 0.766 | 0.763 | 1.362 | 23.54 |
+
+  full: 576 decode steps, sequences per step {4: 558 (96.9%), 2: 18}; 18 prefills of 2 sequences each (running before: 0 nine times, 2 nine
+  times): AIPerf's 4 concurrent requests pair up, two finishing in the same step and their successors arriving together; decode 44.1 ms,
+  prefill 55.4 ms avg, at most 12 blocks in use; usage 64 tokens for every request
+
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
   is part of every module test; the generators still run HF on the CPU, so the expected outputs should be identical to the `week_04_05` ones. The workflow
@@ -215,6 +248,11 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 3: admission reserves blocks_for(prompt + max_tokens) per request (worst case), allocates lazily (prefill, then one block per boundary)
 - Stage 3: the layer / model call sequences were folded into lambda-taking bodies instead of a third copy
 - Stage 3: the block-boundary prompts are cut from one fixed text to exact token counts at test time (the tokenizer is not available locally)
+- Stage 4: the scheduler is a class in `server/server.py` driven by `step()`, so the HTTP engine thread (arrivals from the request queue)
+  and the offline test (arrivals at fixed iterations, reproducible) run the same code; admission counts reservations of running sequences
+  (worst case prompt + max_tokens), so a running sequence can always get its next block
+- Stage 4: a newly admitted sequence is prefilled and then decoded in the same iteration (step 3 includes it), as instructed
+- Stage 4: requests are tokenized with `tokenizer.encode` per request; the prefill pads the admitted ones on the left (pad slots are not stored)
 
 ## Open items
 - None
