@@ -15,7 +15,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
 | 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | Merged |
 | 4 | week_07-stage-4-full | Continuous batching (`full` mode) | [#28](https://github.com/sunnypeony/neu-hpc-for-ai/pull/28) | Merged |
-| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | In progress |
+| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | (see the PR of `week_07-stage-5-aiperf`) | PR opened |
 | 6 | | Documentation (README rewritten) and submission | | Not started |
 
 ## Stage 0 output
@@ -210,21 +210,19 @@ Status values: Not started / In progress / PR opened / Merged.
   times): AIPerf's 4 concurrent requests pair up, two finishing in the same step and their successors arriving together; decode 44.1 ms,
   prefill 55.4 ms avg, at most 12 blocks in use; usage 64 tokens for every request
 
-## Stage 5 progress (in progress, measurements on hold)
-- Done: workloads W1–W6 in `modal_jobs/aiperf_common.py` (`WORKLOADS`, `workload()`, `run_configs()`: one container per service / mode and
-  workload, configurations run one after another, each saved with its AIPerf files, run time and the server log of its run);
-  `modal_server_aiperf.py` (`--workload-name`, `--max-batch-size`, `--num-kv-blocks`, `--only`, `--requests`, `--repeat`, `--rates`) and
-  `modal_vllm_aiperf.py` (Qwen3-4B with `--no-enable-prefix-caching`); step log: `iter` (total time of the iteration, start to start) next to
-  `time`, and `kv_tokens` / `kv_slots` (kv: running rows' tokens / batch × max_len; paged, full: running sequences' tokens / used blocks × 64)
-- Checked on Qwen3-0.6B: full-mode H and staggered test PASS; smoke workload through the new runner for full and vLLM; in full mode the
-  decode-only iterations take 44.18 ms forward and 45.29 ms in total (about 1 ms outside the step)
-- Pilot on Qwen3-4B (H100, one-off timing script, not committed): free memory after loading the weights 71.11 GiB of 79.17 GiB (weights
-  7.55 GiB); nsys is in the image (/usr/local/bin/nsys). Baseline forward (whole sequence): b1 L128 177 ms, b1 L512 556 ms, b1 L2048 4.25 s,
-  b8 L512 3.65 s, b8 L2048 28.4 s, b32 L512 17.8 s, b32 L640 23.3 s, b32 L2048 113 s. full: decode step b1 (L128) 115 ms, b1 (L2048) 189 ms,
-  b8 (L512) 235 ms, b32 (L512) 612 ms, b32 (L2048) 1.90 s; prefill b8 × 512 3.8 s, b32 × 512 17.1 s, b32 × 2048 108 s
-- Estimated run times from the pilot: baseline W5 (c32, ISL 2048, OSL 256) about 17 h even at the minimum 2 × concurrency requests, baseline
-  W6 does not reach a steady state (its capacity is far below any rate useful for full), all other configurations together about 14 h of H100.
-  The measurements were stopped to discuss the workloads (human decision)
+## Stage 5 output
+- Workloads W1–W6 and the runner in `modal_jobs/aiperf_common.py`; `modal_server_aiperf.py` / `modal_vllm_aiperf.py` take a workload
+  (`--workload-name`, `--only`, `--requests`, `--repeat`, `--rates`); vLLM `--no-enable-prefix-caching`; step log `iter`, `kv_tokens`,
+  `kv_slots`; only the AIPerf summaries and the gzipped server log are brought back per configuration
+- Services: vLLM 0.32.0 `vllm serve Qwen/Qwen3-4B --port 8000 --dtype bfloat16 --max-model-len 4096 --seed 0 --no-enable-prefix-caching`;
+  ours `python -m server.http_server build/libqwen3_model.so Qwen/Qwen3-4B --mode <baseline|kv|paged|full> --max-batch-size 32 --port 8000
+  --log-steps --num-kv-blocks 6400` (6400 × 9 MiB = 56.25 GiB of the 71.11 GiB free after loading the weights)
+- Results, requests and run times of every configuration, nsys and log breakdown, analysis: `benchmark/aiperf_results.md` (measured 2026-11-02)
+- Pilot on Qwen3-4B before the runs (one-off timing script, not committed): baseline forward b1 L512 0.56 s, b32 L512 17.8 s, b32 L2048 113 s;
+  full decode step b1 115 ms, b8 235 ms, b32 612 ms; prefill b32 × 2048 108 s; nsys present in the image
+- Headline numbers: W2 c32 output 41.2 tok/s (full) against 5103 (vLLM); full saturates near 0.29 req/s, vLLM between 40 and 80 req/s; a
+  decode step of 8 sequences is 232 ms, of which 229 ms kernel time (attention 44%, linear 41%, gate_up 14%), launch gaps 1 ms, host 2 ms
+- Run-to-run variation (W2 c8, 3 runs in one container): vLLM output throughput 1.1%, full 0.3%; between containers vLLM differed by about 20%
 
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
@@ -269,6 +267,14 @@ Status values: Not started / In progress / PR opened / Merged.
   (worst case prompt + max_tokens), so a running sequence can always get its next block
 - Stage 4: a newly admitted sequence is prefilled and then decoded in the same iteration (step 3 includes it), as instructed
 - Stage 4: requests are tokenized with `tokenizer.encode` per request; the prefill pads the admitted ones on the left (pad slots are not stored)
+- Stage 5 (human decision after the pilot): baseline runs only W1 and W2 c1 / c4; W5 uses ISL 1024 instead of 2048; W6 rates from full's W2
+  saturation (ours 0.1–0.4 req/s), vLLM its own (10–80 req/s, 512 requests per rate)
+- Stage 5: baseline configurations above about 15 minutes run fewer requests (W1 ISL 512: 8, ISL 2048: 2, W2 c1: 8), never below 2 × concurrency
+- Stage 5: `--num-kv-blocks 6400` (56.25 GiB), about 15 GiB left for the prefill scratch buffers of a 32-request batch
+- Stage 5: the AIPerf results brought back from Modal are only the summaries (a large function result is downloaded from a CDN host that the
+  session's network blocked at first)
+- Stage 6 (human decision): reorganize the Modal scripts into one Modal App with one function per job (as a classmate's `qwen3-server` app),
+  with CLAUDE.md updated and a regression run
 
 ## Open items
-- None
+- Stage 6: one Modal App for all jobs (see the decision above)
