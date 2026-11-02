@@ -105,6 +105,7 @@ if mode == "full":
             scheduler.add(sequences[iteration // FULL_JOIN_EVERY])
         scheduler.step()
         iteration += 1
+    server.end_iterations()
 else:
     our_tokens, our_texts = server.generate(prompts, MAX_NEW_TOKENS, mode)
 del server

@@ -72,8 +72,11 @@ def until_eos(tokens, eos_token_ids):
 class Server:
     def __init__(self, lib_path, model_name, log_steps=False, num_kv_blocks=0):
         # log_steps: print one line per generation step (prefill or decode, sequences still running, time of the step,
-        # KV blocks in use in the paged mode). num_kv_blocks: size of the block pool of the paged mode (0: no pool).
+        # total time of the iteration, KV blocks and tokens / slots in use). num_kv_blocks: size of the block pool of the
+        # paged and full modes (0: no pool).
         self.log_steps = log_steps
+        self.pending_lines = []
+        self.iteration_began = 0.0
         directory = checkpoint_dir(model_name)
         self.lib = model_lib.load(lib_path)
         self.config = json.loads((directory / "config.json").read_text())
@@ -108,15 +111,37 @@ class Server:
         """The generation loop of a server mode."""
         return {"baseline": self.generate_ids, "kv": self.generate_ids_kv, "paged": self.generate_ids_paged}[mode]
 
-    def log_step(self, step, active, began, kv_blocks=None):
+    def log_step(self, step, active, began, extra=""):
         """One line of the per-step log of a static batch: step 0 is the prefill."""
-        self.log_line("prefill" if step == 0 else "decode", int(active.sum()), began, kv_blocks)
+        self.log_line("prefill" if step == 0 else "decode", int(active.sum()), began, extra)
 
-    def log_line(self, kind, seqs, began, kv_blocks=None, extra=""):
-        """One line of the per-step log; the step's tokens are already on the host, so the GPU work is done."""
+    def log_line(self, kind, seqs, began, extra=""):
+        """One line of the per-step log: time = from began (inputs built, forward, logits on the host) to now. The line is
+        printed at the start of the next iteration, with that iteration's total time (begin_iteration)."""
         if self.log_steps:
-            blocks = f" kv_blocks {kv_blocks}" if kv_blocks is not None else ""
-            print(f"step {kind} seqs {seqs} time {(time.perf_counter() - began) * 1e3:.2f} ms{blocks}{extra}", flush=True)
+            self.pending_lines.append(f"step {kind} seqs {seqs} time {(time.perf_counter() - began) * 1e3:.2f} ms{extra}")
+
+    def begin_iteration(self):
+        """Start of an iteration (a step of a static batch, one Scheduler.step): print the previous iteration's lines with
+        its total time, from its start to now (`iter`; iter - time is the time spent outside the steps)."""
+        if self.log_steps:
+            now = time.perf_counter()
+            self.end_iterations(now)
+            self.iteration_began = now
+
+    def end_iterations(self, now=None):
+        """Print the pending lines (the last iteration before the engine waits), its total time ending at now."""
+        if self.log_steps and self.pending_lines:
+            now = time.perf_counter() if now is None else now
+            for line in self.pending_lines:
+                print(f"{line} iter {(now - self.iteration_began) * 1e3:.2f} ms", flush=True)
+            self.pending_lines = []
+
+    def kv_log(self, blocks, tokens, slots):
+        """Log fields of the KV cache: blocks in use (paged, full; None for kv), tokens of running sequences stored, slots
+        allocated (their ratio is the KV memory utilization)."""
+        used = f" kv_blocks {blocks}" if blocks is not None else ""
+        return f"{used} kv_tokens {tokens} kv_slots {slots}"
 
     def generate_ids(self, input_ids, attention_mask, max_new_tokens, eos_token_ids, ignore_eos=None, on_step=None):
         """Greedy generation as HF generate(do_sample=False) does it: position ids from the left-padded attention_mask;
@@ -132,6 +157,7 @@ class Server:
         eos = torch.tensor(eos_token_ids, dtype=torch.long)
         finished = torch.zeros(batch, dtype=torch.bool)
         for step in range(int(limits.max())):
+            self.begin_iteration()
             began = time.perf_counter()
             logits = self.forward(input_ids, attention_mask, position_ids)
             next_tokens = logits[:, -1].argmax(-1).cpu()
@@ -146,6 +172,7 @@ class Server:
                 on_step(next_tokens, active, finished)
             if finished.all():
                 break
+        self.end_iterations()
         return input_ids[:, prompt_len:]
 
     def generate_ids_kv(self, input_ids, attention_mask, max_new_tokens, eos_token_ids, ignore_eos=None, on_step=None):
@@ -159,6 +186,7 @@ class Server:
         eos = torch.tensor(eos_token_ids, dtype=torch.long)
         finished = torch.zeros(batch, dtype=torch.bool)
         max_len = prompt_len + int(limits.max())
+        valid = attention_mask.sum(-1)
         k_caches, v_caches = model_lib.kv_cache(self.config, batch, max_len)
         mask = torch.zeros(batch, max_len, dtype=torch.long, device="cuda")
         mask[:, :prompt_len] = attention_mask.cuda()
@@ -167,6 +195,7 @@ class Server:
         start = 0
         new_tokens = []
         for step in range(int(limits.max())):
+            self.begin_iteration()
             began = time.perf_counter()
             if step > 0:
                 mask[:, start] = 1
@@ -174,7 +203,8 @@ class Server:
                                           mask, start)
             next_tokens = logits.argmax(-1).cpu()
             active = ~finished
-            self.log_step(step, active, began)
+            # Tokens of the running rows stored in the cache (prompt + step), out of batch * max_len allocated slots.
+            self.log_step(step, active, began, self.kv_log(None, int((valid + step)[active].sum()), batch * max_len))
             next_tokens = torch.where(finished, self.pad_token_id, next_tokens)
             new_tokens.append(next_tokens)
             start += step_ids.shape[1]
@@ -185,6 +215,7 @@ class Server:
                 on_step(next_tokens, active, finished)
             if finished.all():
                 break
+        self.end_iterations()
         return torch.stack(new_tokens, dim=1)
 
     def generate_ids_paged(self, input_ids, attention_mask, max_new_tokens, eos_token_ids, ignore_eos=None, on_step=None):
@@ -208,6 +239,7 @@ class Server:
         q_mask = attention_mask
         new_tokens = []
         for step in range(int(limits.max())):
+            self.begin_iteration()
             began = time.perf_counter()
             width = max(len(tables[row]) for row in rows)
             block_table = torch.tensor([tables[row] + [-1] * (width - len(tables[row])) for row in rows], dtype=torch.int32)
@@ -224,7 +256,8 @@ class Server:
                 if done[row]:
                     blocks.release(tables[row])
             finished = done
-            self.log_step(step, active, began, blocks.used())
+            stored = sum(context[row] for row in rows if not finished[row])
+            self.log_step(step, active, began, self.kv_log(blocks.used(), stored, blocks.used() * KV_BLOCK))
             if on_step:
                 on_step(next_tokens, active, finished)
             if finished.all():
@@ -238,6 +271,7 @@ class Server:
             q_mask = torch.ones_like(step_ids)
             for row in rows:
                 context[row] += 1
+        self.end_iterations()
         return torch.stack(new_tokens, dim=1)
 
 if __name__ == "__main__":
@@ -293,6 +327,7 @@ class Scheduler:
 
     def step(self):
         server = self.server
+        server.begin_iteration()
         blocks = server.kv_blocks
         admitted = []
         reserved = sum(seq.reserved for seq in self.running)
@@ -325,7 +360,7 @@ class Scheduler:
         logits = self.forward(admitted, input_ids, position_ids_for(attention_mask), attention_mask)
         running_before = len(self.running)
         self.running += [seq for seq, finished in zip(admitted, self.emit(admitted, logits)) if not finished]
-        server.log_line("prefill", len(admitted), began, blocks.used(), f" running {running_before}")
+        server.log_line("prefill", len(admitted), began, self.kv_log() + f" running {running_before}")
 
     def decode(self):
         """One decode step of every running sequence."""
@@ -342,7 +377,12 @@ class Scheduler:
         logits = self.forward(self.running, input_ids, positions, torch.ones_like(input_ids))
         seqs = len(self.running)
         self.running = [seq for seq, finished in zip(self.running, self.emit(self.running, logits)) if not finished]
-        server.log_line("decode", seqs, began, blocks.used())
+        server.log_line("decode", seqs, began, self.kv_log())
+
+    def kv_log(self):
+        """KV log fields after a step: blocks in use, tokens of the running sequences stored, slots of the used blocks."""
+        used = self.server.kv_blocks.used()
+        return self.server.kv_log(used, sum(seq.context for seq in self.running), used * KV_BLOCK)
 
     def forward(self, seqs, input_ids, positions, q_mask):
         """forward_paged over seqs (their block tables and contexts); returns the logits (len(seqs), vocab) on the GPU."""

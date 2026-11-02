@@ -14,8 +14,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | Merged |
 | 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
 | 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | Merged |
-| 4 | week_07-stage-4-full | Continuous batching (`full` mode) | [#28](https://github.com/sunnypeony/neu-hpc-for-ai/pull/28) | PR opened |
-| 5 | | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | Not started |
+| 4 | week_07-stage-4-full | Continuous batching (`full` mode) | [#28](https://github.com/sunnypeony/neu-hpc-for-ai/pull/28) | Merged |
+| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | In progress |
 | 6 | | Documentation (README rewritten) and submission | | Not started |
 
 ## Stage 0 output
@@ -209,6 +209,22 @@ Status values: Not started / In progress / PR opened / Merged.
   full: 576 decode steps, sequences per step {4: 558 (96.9%), 2: 18}; 18 prefills of 2 sequences each (running before: 0 nine times, 2 nine
   times): AIPerf's 4 concurrent requests pair up, two finishing in the same step and their successors arriving together; decode 44.1 ms,
   prefill 55.4 ms avg, at most 12 blocks in use; usage 64 tokens for every request
+
+## Stage 5 progress (in progress, measurements on hold)
+- Done: workloads W1–W6 in `modal_jobs/aiperf_common.py` (`WORKLOADS`, `workload()`, `run_configs()`: one container per service / mode and
+  workload, configurations run one after another, each saved with its AIPerf files, run time and the server log of its run);
+  `modal_server_aiperf.py` (`--workload-name`, `--max-batch-size`, `--num-kv-blocks`, `--only`, `--requests`, `--repeat`, `--rates`) and
+  `modal_vllm_aiperf.py` (Qwen3-4B with `--no-enable-prefix-caching`); step log: `iter` (total time of the iteration, start to start) next to
+  `time`, and `kv_tokens` / `kv_slots` (kv: running rows' tokens / batch × max_len; paged, full: running sequences' tokens / used blocks × 64)
+- Checked on Qwen3-0.6B: full-mode H and staggered test PASS; smoke workload through the new runner for full and vLLM; in full mode the
+  decode-only iterations take 44.18 ms forward and 45.29 ms in total (about 1 ms outside the step)
+- Pilot on Qwen3-4B (H100, one-off timing script, not committed): free memory after loading the weights 71.11 GiB of 79.17 GiB (weights
+  7.55 GiB); nsys is in the image (/usr/local/bin/nsys). Baseline forward (whole sequence): b1 L128 177 ms, b1 L512 556 ms, b1 L2048 4.25 s,
+  b8 L512 3.65 s, b8 L2048 28.4 s, b32 L512 17.8 s, b32 L640 23.3 s, b32 L2048 113 s. full: decode step b1 (L128) 115 ms, b1 (L2048) 189 ms,
+  b8 (L512) 235 ms, b32 (L512) 612 ms, b32 (L2048) 1.90 s; prefill b8 × 512 3.8 s, b32 × 512 17.1 s, b32 × 2048 108 s
+- Estimated run times from the pilot: baseline W5 (c32, ISL 2048, OSL 256) about 17 h even at the minimum 2 × concurrency requests, baseline
+  W6 does not reach a steady state (its capacity is far below any rate useful for full), all other configurations together about 14 h of H100.
+  The measurements were stopped to discuss the workloads (human decision)
 
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
