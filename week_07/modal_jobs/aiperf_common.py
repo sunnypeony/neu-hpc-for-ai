@@ -39,8 +39,9 @@ WORKLOADS = {
     "W3": [config("isl2048-osl32", 2048, 32, concurrency=8), config("isl128-osl512", 128, 512, concurrency=8)],
     # W4 very different output lengths: static batches against continuous batching.
     "W4": [config("osl256-std128", 512, 256, concurrency=8, osl_std=128)],
-    # W5 long sequences at high concurrency: KV memory utilization.
-    "W5": [config("isl2048-osl256-c32", 2048, 256, concurrency=32)],
+    # W5 long sequences at high concurrency: KV memory utilization (ISL 1024 instead of 2048: the 32 x 2048 prefill of our
+    # server takes about 108 s on Qwen3-4B, human decision in Stage 5).
+    "W5": [config("isl1024-osl256-c32", 1024, 256, concurrency=32)],
 }
 
 
