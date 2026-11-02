@@ -27,8 +27,9 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 - The Modal image, CUDA version, GPU model and compile command follow the configuration validated by Stage 0 step 3 of this assignment (H100 regression),
   recorded below in this section; it is the `week_04_05` configuration (validated by its Stage 2 vector add smoke test, 2026-10-18) with the GPU changed to H100
   and the target architecture changed to sm_90
-- Validation status: CUDA Tile code generation is documented for every architecture ≥ sm_80 (`docs/cutile/official/nvcc/tile-compilation-in-cuda.md`);
-  the H100 regression of Stage 0 step 3 has not run yet (see PROGRESS.md); until it passes, the configuration below is not validated
+- Validation status (Stage 0, 2026-11-02, Modal H100): every module, `qwen3_generate` and `qwen3_tokenize` compile with `-arch=sm_90`; all module tests,
+  test D and test F pass; tests E and G fail on one prompt because the HF bf16 reference flips at a near tie (see PROGRESS.md "Open items");
+  vLLM + AIPerf run (Qwen3-0.6B)
 - Configuration:
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
     pip installs `torch==2.14.1` (ships its own CUDA 13.0 runtime), `safetensors==0.8.0`, `sqlalchemy>=2.0`, `numpy`

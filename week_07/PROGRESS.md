@@ -29,11 +29,26 @@ Status values: Not started / In progress / PR opened / Merged.
 - `modal_jobs/modal_benchmark.py`: uses `modal_common.GPU` instead of `A100-80GB`
 - `modal_jobs/modal_<module>.py`, `modal_server.py`, `modal_generate.py`: app names `week07-qwen3-*`; docstrings updated; usage lines in docstrings say `week_07/`
 - `modal_jobs/modal_vllm_aiperf.py`: new; vLLM image, `vllm serve` + `aiperf profile` in the same H100 container, outputs to `build/aiperf/vllm-<model>/`
-- H100 regression (step 3) and vLLM + AIPerf smoke test (step 4): **not run yet**. The cloud session that prepared this stage could not reach Modal
-  (`api.modal.com` was refused by the session's network policy), so nothing has been compiled or run on an H100. Commands to run:
-  `modal run -m modal_jobs.modal_<module>` for mlp, rmsnorm, rope, attention, decoder_layer, model; `modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B`;
-  `modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-0.6B`; `modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-0.6B`
-- Reference results to compare against (`week_04_05` Stage 11 rerun, 2026-10-19, A10): MLP 16 / 16 (max absolute error 3.906e-3), RMSNorm 22 / 22 (6.250e-2),
+- H100 regression (step 3), run on Modal H100 on 2026-11-02 from a cloud session (all commands from `week_07/`, databases regenerated in the container):
+  - sm_90 compilation of every module, `qwen3_generate` and `qwen3_tokenize`: no errors, no changes to any `.cu` / `.cuh`
+  - Single modules, all identical to the A10 records (pass count and max absolute error), except `Qwen3ForCausalLM`: MLP 16 / 16 (3.906e-3),
+    RMSNorm 22 / 22 (6.250e-2), RoPE 8 / 8 (3.125e-2), `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3),
+    `Qwen3DecoderLayer` 15 / 15 (1.250e-1), `Qwen3ForCausalLM` 10 / 10 (**2.500**, A10: 2.625; TOL unchanged 2^-2)
+  - `modal_server` (Qwen3-0.6B): D PASS — this implementation vs fp32 2.346e-1 (A10 3.180e-1), HF bf16 vs fp32 2.529e-1 (A10 2.639e-1), ratio 0.928
+    (A10 1.205); peak GPU memory HF fp32 2.31 GiB, HF bf16 1.29 GiB, this implementation 1.56 GiB. **E 3 / 4 — FAIL** (A10 4 / 4)
+  - `modal_generate` (Qwen3-0.6B): F 13 / 13 PASS. **G 3 / 4 — FAIL** (A10 4 / 4)
+  - The E and G failure is the same prompt `'北京是中国的'`: first divergence at generated step 3, where the HF top1 − top2 logit gap is 0.125 (a near tie;
+    about one bf16 rounding step at that logit size). Our output on the H100 (server and `qwen3_generate` agree) is
+    `'首都，也是中国最大的城市。北京的面积是160000平方公里…'`; HF bf16 on the H100 gives `'首都，也是世界著名的旅游城市…'`.
+    To find which side changed, the unchanged `week_04_05` server test was rerun on an A10 (`week_04_05/` not modified; run only):
+    HF and ours on the A10 both give `'首都，也是中国最大的城市…'`, identical to our H100 output. So our implementation produces the same tokens on both
+    GPUs and the HF bf16 reference (cuBLAS/torch kernels, GPU dependent) flipped at the near tie on the H100. Not fixed; how to handle it is an open
+    question for the human (see "Open items")
+- vLLM + AIPerf smoke test (step 4), Qwen3-0.6B, H100, vLLM 0.32.0, AIPerf 0.13.0, input 128 / output 64 tokens, concurrency 4, 32 requests:
+  all 32 requests completed, 0 errors, output length 64 for every request (usage). TTFT avg 30.41 ms (p50 29.64, p99 41.37);
+  ITL avg 2.179 ms (p50 2.178, p99 2.354); output token throughput 1505.2 tokens/s; request throughput 23.54 requests/s;
+  request latency avg 167.6 ms; benchmark duration 1.36 s. Output files in `build/aiperf/vllm-Qwen3-0.6B/` (not committed)
+- Reference results compared against (`week_04_05` Stage 11 rerun, 2026-10-19, A10): MLP 16 / 16 (max absolute error 3.906e-3), RMSNorm 22 / 22 (6.250e-2),
   RoPE 8 / 8 (3.125e-2), `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3), `Qwen3DecoderLayer` 15 / 15 (1.250e-1),
   `Qwen3ForCausalLM` 10 / 10 (2.625); `modal_server` 0.6B D this implementation vs fp32 3.180e-1, HF bf16 vs fp32 2.639e-1, ratio 1.205, E 4 / 4;
   `modal_generate` 0.6B F 13 / 13, G 4 / 4
@@ -50,3 +65,9 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 0: AIPerf sends `temperature: 0` in addition to `ignore_eos: true`, so vLLM decodes greedily like our server (vLLM would otherwise apply the
   sampling defaults of the Qwen3 `generation_config.json`); with `ignore_eos` the output length is fixed either way
 - Stage 0: smoke-test workload: input 128 tokens, output 64 tokens (stddev 0), concurrency 4, 32 requests + 4 warm-up requests, random seed 0
+
+## Open items
+- Stage 0: E / G fail on the H100 for prompt `'北京是中国的'` because the HF bf16 reference flips at a near tie (top1 − top2 = 0.125) — our tokens
+  are identical to the A10 run. Options for the human to choose: (a) keep the criterion and accept this known failure; (b) change E / G to accept a
+  divergence when the HF top1 − top2 gap at the first divergent step is below a threshold (and stop comparing after it); (c) replace the prompt;
+  (d) compare against an HF reference computed with fp32 logits for the argmax. The same question will come back for every mode in Stages 2–4
