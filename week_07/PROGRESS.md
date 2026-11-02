@@ -15,7 +15,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
 | 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | Merged |
 | 4 | week_07-stage-4-full | Continuous batching (`full` mode) | [#28](https://github.com/sunnypeony/neu-hpc-for-ai/pull/28) | Merged |
-| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | (see the PR of `week_07-stage-5-aiperf`) | PR opened |
+| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | [#29](https://github.com/sunnypeony/neu-hpc-for-ai/pull/29) | PR opened |
 | 6 | | Documentation (README rewritten) and submission | | Not started |
 
 ## Stage 0 output
