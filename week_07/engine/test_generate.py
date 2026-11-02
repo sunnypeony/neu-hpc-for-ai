@@ -3,7 +3,8 @@ F. tokenizer: for every text, qwen3_tokenize's encode must give the HF tokenizer
    (special tokens kept) must give HF's decode.
 G. generation: qwen3_generate on the 4 test prompts in one batched run, against HF generate(do_sample=False,
    use_cache=False, max_new_tokens=32) with HF bf16 and eager attention. Passes when every sequence has the same prompt
-   ids, the same new token ids up to and including its first eos, and the same text.
+   ids and either the same new token ids up to and including its first eos and the same text, or new token ids that first
+   diverge at a step where HF's top1 - top2 logit gap is below test_inputs.NEAR_TIE (compared only up to that step).
 
 Usage (from week_07/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
 """
@@ -16,7 +17,7 @@ import torch
 from transformers import AutoTokenizer
 
 from server.server import checkpoint_dir, until_eos
-from server.test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
+from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, compare_generation, hf_model, test_prompts
 
 generate_path = sys.argv[1]
 tokenize_path = sys.argv[2]
@@ -76,10 +77,11 @@ model = hf_model(directory, torch.bfloat16)
 eos_token_ids = model.generation_config.eos_token_id
 pad_token_id = model.generation_config.pad_token_id
 with torch.no_grad():
-    sequences = model.generate(input_ids=input_ids.cuda(), attention_mask=attention_mask.cuda(), do_sample=False,
-                               use_cache=False, max_new_tokens=MAX_NEW_TOKENS, pad_token_id=pad_token_id,
-                               eos_token_id=eos_token_ids)
-hf_tokens = sequences[:, prompt_len:].cpu()
+    output = model.generate(input_ids=input_ids.cuda(), attention_mask=attention_mask.cuda(), do_sample=False,
+                            use_cache=False, max_new_tokens=MAX_NEW_TOKENS, pad_token_id=pad_token_id,
+                            eos_token_id=eos_token_ids, return_dict_in_generate=True, output_logits=True)
+hf_tokens = output.sequences[:, prompt_len:].cpu()
+hf_step_logits = torch.stack(output.logits, dim=1).cpu()
 
 g_ok = True
 for row in range(len(prompts)):
@@ -87,14 +89,17 @@ for row in range(len(prompts)):
     hf = until_eos(hf_tokens[row].tolist(), eos_token_ids)
     hf_text = tokenizer.decode(hf, skip_special_tokens=True)
     ours = outputs[row]
-    ok = ours["prompt_ids"] == hf_prompt and ours["ids"] == hf and ours["text"] == hf_text
+    status, step, gap = compare_generation(hf, ours["ids"], hf_step_logits[row])
+    ok = ours["prompt_ids"] == hf_prompt and (status == "near tie" or (status == "same" and ours["text"] == hf_text))
     g_ok = g_ok and ok
     eos_note = f"eos at step {len(ours['ids'])}" if ours["ids"][-1] in eos_token_ids else "no eos"
-    print(f"G prompt {row}: {'PASS' if ok else 'FAIL'}  {len(ours['prompt_ids'])} prompt tokens, "
+    print(f"G prompt {row}: {'PASS' if ok else 'FAIL'} ({status})  {len(ours['prompt_ids'])} prompt tokens, "
           f"{len(ours['ids'])} new tokens, {eos_note}")
     print(f"  prompt: {prompts[row]!r}")
     print(f"  HF:     {hf_text!r}")
     print(f"  C++:    {ours['text']!r}")
+    if step is not None:
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:  {hf_prompt} | {hf}")
         print(f"  C++ ids: {ours['prompt_ids']} | {ours['ids']}")

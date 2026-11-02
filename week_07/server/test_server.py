@@ -2,7 +2,8 @@
 D. one forward: logits of this implementation and of HF bf16, each against HF fp32, over valid rows. Passes when
    worst_ratio(ours, fp32) <= 2 * worst_ratio(HF bf16, fp32) (runner.worst_ratio).
 E. generation: server.generate against HF generate(do_sample=False, use_cache=False, max_new_tokens=32) with HF bf16.
-   Passes when every sequence has the same token ids up to and including its first eos.
+   Passes when every sequence has the same token ids up to and including its first eos, or first diverges at a step where
+   HF's top1 - top2 logit gap is below test_inputs.NEAR_TIE (compared only up to that step).
 HF fp32, HF bf16 and this implementation run one after another; each frees the GPU before the next.
 
 Usage (from week_07/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B
@@ -14,7 +15,7 @@ import torch
 from transformers import AutoTokenizer
 
 from server.server import Server, checkpoint_dir, until_eos
-from server.test_inputs import MAX_NEW_TOKENS, hf_model, test_prompts
+from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, compare_generation, hf_model, test_prompts
 from tests.attention_inputs import position_ids_for
 from tests.runner import worst_ratio
 
@@ -81,18 +82,15 @@ for row in range(len(prompts)):
     hf = until_eos(hf_tokens[row].tolist(), eos_token_ids)
     ours = until_eos(our_tokens[row].tolist(), eos_token_ids)
     hf_text = tokenizer.decode(hf, skip_special_tokens=True)
+    status, step, gap = compare_generation(hf, ours, hf_step_logits[row])
+    e_ok = e_ok and status != "differs"
     eos_note = f"eos at step {len(ours)}" if ours[-1] in eos_token_ids else "no eos"
-    print(f"E prompt {row}: {'PASS' if hf == ours else 'FAIL'}  {len(ours)} tokens, {eos_note}")
+    print(f"E prompt {row}: {'FAIL' if status == 'differs' else 'PASS'} ({status})  {len(ours)} tokens, {eos_note}")
     print(f"  prompt: {prompts[row]!r}")
     print(f"  HF:     {hf_text!r}")
     print(f"  ours:   {our_texts[row]!r}")
-    if hf != ours:
-        e_ok = False
-        step = 0
-        while step < min(len(hf), len(ours)) and hf[step] == ours[step]:
-            step += 1
-        top2 = hf_step_logits[row, step].topk(2).values
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {(top2[0] - top2[1]).item():.4f}")
+    if step is not None:
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
 print(f"generation steps: HF {hf_tokens.shape[1]}, ours {our_tokens.shape[1]}")
 
 print(f"{model_name}: D {'PASS' if d_ok else 'FAIL'}, E {'PASS' if e_ok else 'FAIL'}")

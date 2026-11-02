@@ -28,7 +28,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   recorded below in this section; it is the `week_04_05` configuration (validated by its Stage 2 vector add smoke test, 2026-10-18) with the GPU changed to H100
   and the target architecture changed to sm_90
 - Validation status (Stage 0, 2026-11-02, Modal H100): every module, `qwen3_generate` and `qwen3_tokenize` compile with `-arch=sm_90`; all module tests,
-  test D and test F pass; tests E and G fail on one prompt because the HF bf16 reference flips at a near tie (see PROGRESS.md "Open items");
+  tests D, E, F and G pass (E and G with the near-tie rule below);
   vLLM + AIPerf run (Qwen3-0.6B)
 - Configuration:
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
@@ -126,6 +126,9 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - `full`: `paged` + continuous batching (sequences join and leave the running batch at every step)
 - Every mode is compared with HF: the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
+- Near-tie rule for generation comparisons (from Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
+  is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
+  `test_inputs.compare_generation` in every new generation test
 - `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program of `week_04_05` (baseline generation process)
 
 ## Server

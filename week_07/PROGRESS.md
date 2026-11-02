@@ -42,8 +42,9 @@ Status values: Not started / In progress / PR opened / Merged.
     `'首都，也是中国最大的城市。北京的面积是160000平方公里…'`; HF bf16 on the H100 gives `'首都，也是世界著名的旅游城市…'`.
     To find which side changed, the unchanged `week_04_05` server test was rerun on an A10 (`week_04_05/` not modified; run only):
     HF and ours on the A10 both give `'首都，也是中国最大的城市…'`, identical to our H100 output. So our implementation produces the same tokens on both
-    GPUs and the HF bf16 reference (cuBLAS/torch kernels, GPU dependent) flipped at the near tie on the H100. Not fixed; how to handle it is an open
-    question for the human (see "Open items")
+    GPUs and the HF bf16 reference (cuBLAS/torch kernels, GPU dependent) flipped at the near tie on the H100. Resolved by the near-tie rule (decision below)
+  - Rerun after the near-tie rule: `modal_server` D PASS (same numbers), **E 4 / 4 PASS** (prompt 1 "near tie", gap 0.125 < 0.5, the other 3 identical);
+    `modal_generate` F 13 / 13, **G 4 / 4 PASS** (prompt 1 "near tie", gap 0.125, the other 3 identical)
 - vLLM + AIPerf smoke test (step 4), Qwen3-0.6B, H100, vLLM 0.32.0, AIPerf 0.13.0, input 128 / output 64 tokens, concurrency 4, 32 requests:
   all 32 requests completed, 0 errors, output length 64 for every request (usage). TTFT avg 30.41 ms (p50 29.64, p99 41.37);
   ITL avg 2.179 ms (p50 2.178, p99 2.354); output token throughput 1505.2 tokens/s; request throughput 23.54 requests/s;
@@ -65,9 +66,10 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 0: AIPerf sends `temperature: 0` in addition to `ignore_eos: true`, so vLLM decodes greedily like our server (vLLM would otherwise apply the
   sampling defaults of the Qwen3 `generation_config.json`); with `ignore_eos` the output length is fixed either way
 - Stage 0: smoke-test workload: input 128 tokens, output 64 tokens (stddev 0), concurrency 4, 32 requests + 4 warm-up requests, random seed 0
+- Stage 0 (human decision, option b): generation comparisons (E, G, and the per-mode comparisons of later stages) accept a divergence from HF when
+  HF's top1 − top2 logit gap at the first divergent step is below `NEAR_TIE = 0.5`, and compare only up to that step (`server/test_inputs.compare_generation`).
+  Threshold: the top logits of Qwen3 are about 16–64, where one bf16 step is 0.125–0.25; HF bf16 and this implementation round independently, so 2 of the
+  larger steps (0.5) is taken as a tie. The observed flip (0.125) is 4× below it. G still requires identical text when the ids are identical
 
 ## Open items
-- Stage 0: E / G fail on the H100 for prompt `'北京是中国的'` because the HF bf16 reference flips at a near tie (top1 − top2 = 0.125) — our tokens
-  are identical to the A10 run. Options for the human to choose: (a) keep the criterion and accept this known failure; (b) change E / G to accept a
-  divergence when the HF top1 − top2 gap at the first divergent step is below a threshold (and stop comparing after it); (c) replace the prompt;
-  (d) compare against an HF reference computed with fp32 logits for the argmax. The same question will come back for every mode in Stages 2–4
+- None
