@@ -10,7 +10,7 @@ Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
-| 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | (see the PR of `week_07-stage-0-setup`) | PR opened |
+| 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | PR opened |
 | 1 | | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | | Not started |
 | 2 | | KV cache (`kv` mode) | | Not started |
 | 3 | | PagedAttention (`paged` mode) | | Not started |
