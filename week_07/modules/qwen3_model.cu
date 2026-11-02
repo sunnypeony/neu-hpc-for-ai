@@ -19,3 +19,22 @@ extern "C" int qwen3_model(const void* input_ids, const void* positions, const v
                        batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale);
     return finish_launches();
 }
+
+// Arguments as in launch_qwen3_model_kv (model.cuh). Returns a cudaError_t value; 0 means success.
+extern "C" int qwen3_model_kv(const void* input_ids, const void* positions, const void* mask, const void* embed_w,
+                              const void* const* input_norm_w, const void* const* post_norm_w,
+                              const void* const* q_w, const void* const* k_w, const void* const* v_w, const void* const* o_w,
+                              const void* const* q_norm_w, const void* const* k_norm_w,
+                              const void* const* gate_w, const void* const* up_w, const void* const* down_w,
+                              const void* norm_w, const void* lm_head_w, void* const* k_caches, void* const* v_caches,
+                              void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
+                              void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
+                              int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads, int kv_heads,
+                              int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+    launch_qwen3_model_kv(input_ids, positions, mask, embed_w, input_norm_w, post_norm_w, q_w, k_w, v_w, o_w, q_norm_w,
+                          k_norm_w, gate_w, up_w, down_w, norm_w, lm_head_w, k_caches, v_caches, hidden_a, hidden_b, normed,
+                          sublayer, h1, q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
+                          batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps,
+                          theta, scale);
+    return finish_launches();
+}

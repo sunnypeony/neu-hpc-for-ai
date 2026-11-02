@@ -11,8 +11,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
 | 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | Merged |
-| 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | PR opened |
-| 2 | | KV cache (`kv` mode) | | Not started |
+| 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | Merged |
+| 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | PR opened |
 | 3 | | PagedAttention (`paged` mode) | | Not started |
 | 4 | | Continuous batching (`full` mode) | | Not started |
 | 5 | | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | Not started |
@@ -86,6 +86,44 @@ Status values: Not started / In progress / PR opened / Merged.
   31.97 requests/s, usage 64 tokens per request. The vLLM column above is the Stage 0 run; this small workload (1.4 s) varies by about 30%
   between runs
 
+## Stage 2 output
+- Kernels (no change to linear, rmsnorm, rope, mlp or the existing attention kernel; `launch_qwen3_attention` only moved its first 7 launches into
+  `launch_qkv`, same launches in the same order): `kv_store_kernel`, `kv_attention_kernel`, `launch_qwen3_attention_kv` (attention.cuh),
+  `launch_qwen3_decoder_layer_kv` (decoder_layer.cuh), `last_token_kernel`, `launch_qwen3_model_kv` (model.cuh), `qwen3_model_kv` (qwen3_model.cu)
+- Module test `Qwen3Attention+cache` (HF Qwen3Attention eager + DynamicCache, two forwards): 2 modules (Qwen3-4B sizes, small 200/4/2/64) × 7 cases
+  (cached_len, q_len, row lengths): (7, 1, [8]), (36, 1, [37, 20]), (199, 1, [200, 60, 1]), (64, 5, [69, 30]), (150, 37, [187, 37]), (250, 70, [320, 100]),
+  (19, 19, [38, 25, 19]); the cache is allocated with 3 slots more than kv_len. 14 / 14 PASS, max abs error 6.250e-2, TOL 2^-3
+- TOL derivation (CPU replay of the kernel numerics, unrounded fp32 reference; analysis script not committed), worst ratios over all cases and outputs:
+  - replay vs HF 2^-4.19 (5.47e-2): output "0", case 6 (Qwen3-4B sizes, 2 × 70 new tokens after 250 cached), row 1, token 59, column 2100
+  - HF vs fp32 2^-4.26 (5.22e-2): output "0", case 6, row 1, token 42, column 492
+  - replay vs fp32 2^-4.77 (3.66e-2): output "0", case 5 (2 × 37 after 150), row 1, token 2, column 2193; below 2 × HF vs fp32
+  - per output: new K replay vs HF 2^-4.67 (case 4), HF vs fp32 2^-4.73, replay vs fp32 2^-5.66; new V 2^-8.00, 2^-8.32, 2^-8.32
+  - TOL = 2^-3 (margin about 2.3x)
+- Server: `--mode kv`, `--log-steps` (baseline and kv); `Server.generate_ids_kv`; `test_server.py` takes the mode and adds test L (logits of every step)
+- Tests on Modal H100 (2026-11-02):
+  - Regression, all identical to Stage 1: MLP 16/16 (3.906e-3), RMSNorm 22/22 (6.250e-2), RoPE 8/8 (3.125e-2), eager_attention_forward 15/15 (1.953e-2),
+    Qwen3Attention 10/10 (9.766e-3), Qwen3DecoderLayer 15/15 (1.250e-1), Qwen3ForCausalLM 10/10 (2.500); baseline D ratio 0.928, E 4/4 (prompt 1 near tie
+    at step 3, gap 0.125); F 13/13, G 4/4; H (baseline) 13/13
+  - kv, Qwen3-0.6B: D 0.928, E 4/4 (same as baseline, prompt 1 near tie at step 3); L PASS, worst step 26 ratio 0.949. Every L line (per-step
+    max|ours − fp32|) is identical to the baseline run's to the printed 4 decimals; H (kv) 13/13
+  - H now also sends a batch with max_tokens [5, 12, 20, 1] after a blocking request (the step log shows it ran as one batch of 4): 5, 12, 2 (eos), 1
+    tokens, ids match HF (prompt 1 near tie at step 3), in both modes
+  - kv, Qwen3-4B: D 0.444, E 4/4 all identical to HF, L PASS, worst step 27 ratio 1.207; peak GPU memory of this implementation 7.66 GiB
+- AIPerf (Qwen3-0.6B, same workload as Stage 1, `--max-batch-size 4`, `--log-steps`):
+
+  | | ours baseline | ours kv | vLLM (Stage 0) |
+  |---|---|---|---|
+  | TTFT avg / p50 / p99 (ms) | 3876.6 / 3419.9 / 5991.5 | 2531.9 / 2571.9 / 2761.1 | 30.41 / 29.64 / 41.37 |
+  | ITL avg / p50 / p99 (ms) | 83.13 / 93.23 / 95.35 | 41.36 / 42.07 / 43.00 | 2.179 / 2.178 / 2.354 |
+  | Output throughput (tokens/s) | 27.5 | 49.0 | 1505.2 |
+  | Request throughput (requests/s) | 0.430 | 0.766 | 23.54 |
+
+  usage.completion_tokens 64 for every request in both modes. Step log: 18 batches in each mode (32 + 4 warm-up requests), sizes strictly alternating
+  1, 3, 1, 3, …; baseline prefill 61.4 ms avg, decode 72.5 ms avg (46.8–117.1, growing with the sequence); kv prefill 53.4 ms, decode 40.3 ms avg
+  (38.6–42.5, flat). In the HTTP test (batch 4, ~24-token prompts) a kv decode step is about 35 ms against 38–44 ms for baseline: at these lengths
+  the step time is dominated by a per-step cost that does not depend on the sequence length
+- KV cache memory, Qwen3-0.6B (28 layers, 8 KV heads, head_dim 128): 112 KiB per token slot; for batch 4 × (128 + 64) slots: 84 MiB (88,080,384 bytes)
+
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
   is part of every module test; the generators still run HF on the CPU, so the expected outputs should be identical to the `week_04_05` ones. The workflow
@@ -110,6 +148,13 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 1: streamed text is computed by decoding all tokens so far (skip_special_tokens) and sending the new suffix, held back while it ends in U+FFFD
 - Stage 1: the streaming response sends the usage event only when `stream_options.include_usage` is set (AIPerf always sets it)
 - Stage 1: the AIPerf workload, command and install are in `modal_jobs/aiperf_common.py`; the vLLM run is unchanged (same command, same image layers)
+- Stage 2: one model-level call sequence `launch_qwen3_model_kv` serves both prefill (start 0, q_len = padded prompt length) and decode (q_len 1);
+  the attention kernel with cache is a new kernel (`kv_attention_kernel`), the baseline one is not touched, so baseline results stay bitwise identical
+- Stage 2: the cache write is a separate copy kernel (`kv_store_kernel`, after RoPE), so linear / rmsnorm / rope stay unchanged
+- Stage 2: decode step t sets mask slot prompt_len + t − 1 to 1 for every row, finished rows included (they get pad tokens, as in baseline)
+- Stage 2: test L compares the logits our generation loop computed (recorded in the test by wrapping `model_lib.forward_kv` / `Server.forward`) with
+  one HF fp32 and one HF bf16 forward over prompt + our tokens; rows are compared up to and including their first eos
+- Stage 2: the mixed-max_tokens batch in H is formed by sending one blocking request first; the step log is the evidence that the 4 ran together
 
 ## Open items
 - None

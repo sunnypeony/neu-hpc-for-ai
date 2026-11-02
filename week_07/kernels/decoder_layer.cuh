@@ -52,3 +52,26 @@ inline void launch_qwen3_decoder_layer(const bf16* x, const bf16* input_norm_w, 
     launch_qwen3_mlp(normed, gate_w, up_w, down_w, mlp_h, sublayer, tokens, hidden, inter);
     launch_add(h1, sublayer, out, tokens * hidden);
 }
+
+// Qwen3DecoderLayer with a KV cache (launch_qwen3_attention_kv): the same sequence for the q_len new tokens of each row;
+// k_cache, v_cache: this layer's cache (batch, kv_heads, max_len, head_dim); mask: (batch, max_len); positions: (batch, q_len).
+// Scratch buffers as in launch_qwen3_decoder_layer with seq_len = q_len.
+inline void launch_qwen3_decoder_layer_kv(const bf16* x, const bf16* input_norm_w, const bf16* post_norm_w,
+                                          const bf16* q_w, const bf16* k_w, const bf16* v_w, const bf16* o_w,
+                                          const bf16* q_norm_w, const bf16* k_norm_w,
+                                          const bf16* gate_w, const bf16* up_w, const bf16* down_w,
+                                          const long long* positions, const long long* mask, bf16* k_cache, bf16* v_cache,
+                                          bf16* normed, bf16* sublayer, bf16* h1,
+                                          bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* mlp_h, bf16* out,
+                                          int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads,
+                                          int kv_heads, int head_dim, float eps, float theta, float scale) {
+    int tokens = batch * q_len;
+    launch_rmsnorm(x, input_norm_w, normed, tokens, hidden, eps);
+    launch_qwen3_attention_kv(normed, q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, positions, mask, k_cache, v_cache,
+                              q, k, v, q_tmp, k_tmp, attn, sublayer,
+                              batch, q_len, start, max_len, hidden, q_heads, kv_heads, head_dim, eps, theta, scale);
+    launch_add(x, sublayer, h1, tokens * hidden);
+    launch_rmsnorm(h1, post_norm_w, normed, tokens, hidden, eps);
+    launch_qwen3_mlp(normed, gate_w, up_w, down_w, mlp_h, sublayer, tokens, hidden, inter);
+    launch_add(h1, sublayer, out, tokens * hidden);
+}

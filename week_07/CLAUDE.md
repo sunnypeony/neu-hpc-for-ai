@@ -106,6 +106,14 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - AIPerf (from Stage 1 of week_07): `modal_jobs/aiperf_common.py` (the AIPerf install, `aiperf_command()`, the workload, `wait_ready()`, saving the
     output files), shared by `modal_jobs/modal_vllm_aiperf.py` and `modal_jobs/modal_server_aiperf.py`, which differ only in the image and how the
     server is started; `modal_common.server_command()` starts our server (shared by `modal_server_aiperf.py` and `modal_http.py`)
+  - KV cache (from Stage 2 of week_07): in `kernels/attention.cuh` `kv_store_kernel`, `kv_attention_kernel` (fused attention over the cache,
+    q_len <= kv_len), `launch_qkv` (q/k/v_proj, norms, RoPE, shared by both attention call sequences) and `launch_qwen3_attention_kv`;
+    `launch_qwen3_decoder_layer_kv` in `kernels/decoder_layer.cuh`; `last_token_kernel` and `launch_qwen3_model_kv` (prefill and decode steps,
+    lm_head on the last position only) in `kernels/model.cuh`, `extern "C" qwen3_model_kv` in `modules/qwen3_model.cu`, `model_lib.kv_cache()` /
+    `model_lib.forward_kv()`, `Server.generate_ids_kv`; module test four files `tests/generate_kv_attention_test.py`,
+    `modules/qwen3_kv_attention.cu`, `tests/run_kv_attention.py`, `modal_jobs/modal_kv_attention.py` (class_name `Qwen3Attention+cache`, no
+    pad-row policy in `runner.py`); `attention_inputs.cached_additive_mask`. KV layout per layer: K and V (batch, kv_heads, max_len, head_dim) bf16,
+    K after k_norm and RoPE, allocated per batch with longest prompt + largest max_tokens slots; left-padded slots are masked
   - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
   - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -132,7 +140,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - `kv`: KV cache (prefill, then decode steps that process only the new token)
   - `paged`: KV cache + PagedAttention (the KV cache stored in fixed-size blocks, a block table per sequence)
   - `full`: `paged` + continuous batching (sequences join and leave the running batch at every step)
-- Every mode is compared with HF: the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
+- Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
 - Near-tie rule for generation comparisons (from Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
@@ -141,8 +149,12 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 
 ## Server
 - An OpenAI-compatible HTTP server implemented in Python (`server/http_server.py`, FastAPI + uvicorn); it uses the HF tokenizer
-- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline --max-batch-size 4 --port 8000`;
+- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv --max-batch-size 4 --port 8000 [--log-steps]`;
   the model is loaded before the port opens
+- Modes: `baseline` (`Server.generate_ids`) and `kv` (`Server.generate_ids_kv`: one prefill over the padded prompts, then decode steps of one token per
+  row at cache slot prompt_len + t, positions as in baseline); both use the static-batch scheduling below
+- `--log-steps` (the per-step log exception of "Code style"): one line per step, `step prefill|decode seqs <rows still generating> time <ms>`;
+  in baseline the first step is called prefill and the others decode, although every step recomputes the whole sequence; KV blocks come in Stage 3
 - Endpoints: `GET /health` (200 once the model is loaded); `POST /v1/completions`
 - Fields of `/v1/completions` (only what AIPerf 0.13.0 sends and reads):
   - request: `prompt` (a single string), `max_tokens` (default 16), `stream`, `ignore_eos`, `stream_options.include_usage`;
@@ -153,9 +165,10 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `include_usage`, then `data: [DONE]`; the concatenated texts equal `tokenizer.decode(all generated tokens, skip_special_tokens=True)`; text
     ending in an incomplete multi-byte character is held back until it is complete
   - `return_token_ids: true` (non-standard, tests only, AIPerf never sends it): the last choice also carries `token_ids` (every generated token)
-- baseline scheduling (static batch): when the engine thread is idle it takes up to `--max-batch-size` waiting requests (FIFO), runs
+- Static-batch scheduling (baseline and kv): when the engine thread is idle it takes up to `--max-batch-size` waiting requests (FIFO), runs
   `Server.generate_ids` on them (left padding + attention mask, a full forward over the whole sequence every step) until every request of the batch
-  has finished, each at its own `max_tokens` / eos (unless `ignore_eos`), finished rows filled with pad; each new token is pushed to its request
+  has finished (kv: the same batch through `Server.generate_ids_kv`), each at its own `max_tokens` / eos (unless `ignore_eos`), finished rows
+  filled with pad; each new token is pushed to its request
   after every step; requests that arrive during a batch wait for the next batch
 - AIPerf talks to it (and to vLLM) through the completions endpoint with streaming (`modal_jobs/modal_server_aiperf.py`)
 

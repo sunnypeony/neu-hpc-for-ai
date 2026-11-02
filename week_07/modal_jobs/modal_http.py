@@ -1,8 +1,8 @@
-"""Compile modules/qwen3_model.cu, start server/http_server.py (--max-batch-size 4) on a Modal H100 and run
+"""Compile modules/qwen3_model.cu, start server/http_server.py (--max-batch-size 4, --log-steps) on a Modal H100 and run
 server/test_http.py against it on localhost in the same container (test H; exit status is the result).
 
 Run from week_07/:
-    modal run -m modal_jobs.modal_http --model Qwen/Qwen3-0.6B
+    modal run -m modal_jobs.modal_http --model Qwen/Qwen3-0.6B --mode kv
 """
 import subprocess
 
@@ -16,9 +16,9 @@ app = modal.App("week07-qwen3-http", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT, volumes={HF_HOME: hf_cache})
-def run(model):
+def run(model, mode):
     lib = compile_module("model")
-    server = subprocess.Popen(server_command(lib, model, "baseline"), cwd=WORKDIR)
+    server = subprocess.Popen(server_command(lib, model, mode, log_steps=True), cwd=WORKDIR)
     wait_ready(server)
     status = run_script(["server.test_http", model])
     server.terminate()
@@ -27,5 +27,5 @@ def run(model):
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3-0.6B"):
-    raise SystemExit(run.remote(model))
+def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline"):
+    raise SystemExit(run.remote(model, mode))

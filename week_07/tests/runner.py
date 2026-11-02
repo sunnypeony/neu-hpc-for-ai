@@ -28,7 +28,9 @@ def run_tests(db_path, class_name, run_case, tol):
     - Qwen3DecoderLayer, Qwen3ForCausalLM: pad rows are not compared (after the residual and the MLP they are no longer 0,
       and HF's values there are meaningless), but the whole output, pad rows included, must be finite: in the next layer's
       attention a masked key has p = 0, and 0 * NaN in its v would still be NaN. A case that fails for a non-finite pad
-      row is marked "non-finite in pad rows"."""
+      row is marked "non-finite in pad rows".
+    - Qwen3Attention+cache: no pad-row policy. Its attention_mask covers the kv_len cache slots, not the output rows, and
+      the padding is in the cached part, so every new token (output row, new K/V slot) is valid and compared."""
     engine = db.connect(db_path)
     passed = 0
     total = 0
@@ -51,7 +53,7 @@ def run_tests(db_path, class_name, run_case, tol):
                     print(f"case {case.id:3d}  output {key} has shape {tuple(a.shape)}, expected {tuple(e.shape)}")
                     ok = False
                     continue
-                if "attention_mask" in inputs:
+                if "attention_mask" in inputs and class_name != "Qwen3Attention+cache":
                     valid = inputs["attention_mask"] != 0
                     if class_name in ("Qwen3DecoderLayer", "Qwen3ForCausalLM"):
                         # A NaN or Inf in a valid row fails the comparison below and shows in max_abs_err.

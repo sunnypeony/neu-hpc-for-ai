@@ -3,7 +3,7 @@ localhost in the same container (the same workload as modal_vllm_aiperf.py); the
 build/aiperf/ours-<mode>-<model>/ (not committed).
 
 Run from week_07/:
-    modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-0.6B --mode baseline
+    modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-0.6B --mode baseline [--log-steps]
 """
 import subprocess
 
@@ -16,11 +16,11 @@ app = modal.App("week07-server-aiperf", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT, volumes={HF_HOME: hf_cache})
-def run(model, mode):
+def run(model, mode, log_steps):
     lib = compile_module("model")
     subprocess.run([AIPERF, "--version"])
-    print(" ".join(server_command(lib, model, mode)), flush=True)
-    server = subprocess.Popen(server_command(lib, model, mode), cwd=WORKDIR)
+    print(" ".join(server_command(lib, model, mode, log_steps)), flush=True)
+    server = subprocess.Popen(server_command(lib, model, mode, log_steps), cwd=WORKDIR)
     wait_ready(server)
     print(" ".join(aiperf_command(model)), flush=True)
     status = subprocess.run(aiperf_command(model)).returncode
@@ -30,7 +30,7 @@ def run(model, mode):
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline"):
-    status, files = run.remote(model, mode)
+def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline", log_steps: bool = False):
+    status, files = run.remote(model, mode, log_steps)
     save(files, f"ours-{mode}-{model.split('/')[-1]}")
     raise SystemExit(status)
