@@ -2,10 +2,12 @@
 tokenizer, generate greedily, decode to text. Two generation loops over the same static batch:
   baseline (generate_ids): no KV cache, the full sequence is recomputed for every new token;
   kv (generate_ids_kv): a prefill over the padded prompts fills a KV cache, then every decode step runs only the new tokens;
-  paged (generate_ids_paged): the same with the KV cache in blocks of a pool allocated once (KVBlocks).
+  paged (generate_ids_paged): the same with the KV cache in blocks of a pool allocated once (KVBlocks);
+  full (Scheduler): continuous batching on the paged cache, sequences join and leave the running batch at every iteration.
 
 Usage (from week_07/): python -m server.server build/libqwen3_model.so Qwen/Qwen3-0.6B "prompt" ["prompt" ...]
 """
+import collections
 import json
 import sys
 import time
@@ -107,11 +109,14 @@ class Server:
         return {"baseline": self.generate_ids, "kv": self.generate_ids_kv, "paged": self.generate_ids_paged}[mode]
 
     def log_step(self, step, active, began, kv_blocks=None):
+        """One line of the per-step log of a static batch: step 0 is the prefill."""
+        self.log_line("prefill" if step == 0 else "decode", int(active.sum()), began, kv_blocks)
+
+    def log_line(self, kind, seqs, began, kv_blocks=None, extra=""):
         """One line of the per-step log; the step's tokens are already on the host, so the GPU work is done."""
         if self.log_steps:
-            kind = "prefill" if step == 0 else "decode"
             blocks = f" kv_blocks {kv_blocks}" if kv_blocks is not None else ""
-            print(f"step {kind} seqs {int(active.sum())} time {(time.perf_counter() - began) * 1e3:.2f} ms{blocks}", flush=True)
+            print(f"step {kind} seqs {seqs} time {(time.perf_counter() - began) * 1e3:.2f} ms{blocks}{extra}", flush=True)
 
     def generate_ids(self, input_ids, attention_mask, max_new_tokens, eos_token_ids, ignore_eos=None, on_step=None):
         """Greedy generation as HF generate(do_sample=False) does it: position ids from the left-padded attention_mask;
@@ -240,3 +245,129 @@ if __name__ == "__main__":
     _, texts = server.generate(sys.argv[3:], 32)
     for prompt, text in zip(sys.argv[3:], texts):
         print(f"{prompt!r} -> {text!r}")
+
+
+class Sequence:
+    """One request of the full mode: prompt token ids, max_tokens, ignore_eos, and emit(token, finish_reason) called for
+    every generated token (finish_reason None until the last one: "stop" at eos, "length" at max_tokens). While it runs:
+    the generated tokens, its block table, the number of tokens stored in its blocks (context) and the blocks reserved
+    for it at admission. With Scheduler(record_logits=True), logits holds the (vocab,) logits of every generated token."""
+
+    def __init__(self, prompt_ids, max_tokens, ignore_eos, emit):
+        self.prompt_ids = prompt_ids
+        self.max_tokens = max_tokens
+        self.ignore_eos = ignore_eos
+        self.emit = emit
+        self.tokens = []
+        self.table = []
+        self.context = 0
+        self.reserved = blocks_for(len(prompt_ids) + max_tokens)
+        self.logits = []
+
+
+class Scheduler:
+    """Continuous batching (iteration-level scheduling) on the paged KV cache of server (server.kv_blocks). One call of
+    step() is one iteration:
+      1. admission: waiting sequences in arrival order (FCFS) join while fewer than max_batch_size are running and the
+         blocks not yet reserved by running sequences cover the next one's reservation (blocks_for(prompt + max_tokens));
+         the first one that does not fit stops the admission (no preemption, no skipping);
+      2. prefill: the newly admitted sequences in one left-padded batch (as in the paged mode), giving their first token;
+      3. decode: every running sequence (including the ones just prefilled) one token, each at its own position and
+         context through the block tables and seq_lens; a sequence takes a new block when it crosses a block boundary;
+      4. a sequence that reached eos (unless ignore_eos) or max_tokens leaves after the step that produced the token,
+         and its blocks are released at once.
+    Every token is passed to its sequence's emit as soon as the step that computed it is done."""
+
+    def __init__(self, server, max_batch_size, record_logits=False):
+        self.server = server
+        self.max_batch_size = max_batch_size
+        self.record_logits = record_logits
+        self.waiting = collections.deque()
+        self.running = []
+
+    def add(self, sequence):
+        self.waiting.append(sequence)
+
+    def idle(self):
+        return not self.waiting and not self.running
+
+    def step(self):
+        server = self.server
+        blocks = server.kv_blocks
+        admitted = []
+        reserved = sum(seq.reserved for seq in self.running)
+        while self.waiting and len(self.running) + len(admitted) < self.max_batch_size:
+            if reserved + self.waiting[0].reserved > blocks.num_blocks:
+                if server.log_steps:
+                    print(f"admission: {len(admitted)} admitted; next request waits for KV blocks (needs "
+                          f"{self.waiting[0].reserved}, {blocks.num_blocks - reserved} not reserved); "
+                          f"{len(self.waiting)} waiting", flush=True)
+                break
+            reserved += self.waiting[0].reserved
+            admitted.append(self.waiting.popleft())
+        if admitted:
+            self.prefill(admitted)
+        if self.running:
+            self.decode()
+
+    def prefill(self, admitted):
+        """Prefill of the newly admitted sequences in one left-padded batch; they join the running batch unless their
+        first token already ends them."""
+        server = self.server
+        blocks = server.kv_blocks
+        began = time.perf_counter()
+        width = max(len(seq.prompt_ids) for seq in admitted)
+        input_ids = torch.tensor([[server.pad_token_id] * (width - len(seq.prompt_ids)) + seq.prompt_ids for seq in admitted])
+        attention_mask = torch.tensor([[0] * (width - len(seq.prompt_ids)) + [1] * len(seq.prompt_ids) for seq in admitted])
+        for seq in admitted:
+            seq.table = [blocks.allocate() for _ in range(blocks_for(len(seq.prompt_ids)))]
+            seq.context = len(seq.prompt_ids)
+        logits = self.forward(admitted, input_ids, position_ids_for(attention_mask), attention_mask)
+        running_before = len(self.running)
+        self.running += [seq for seq, finished in zip(admitted, self.emit(admitted, logits)) if not finished]
+        server.log_line("prefill", len(admitted), began, blocks.used(), f" running {running_before}")
+
+    def decode(self):
+        """One decode step of every running sequence."""
+        server = self.server
+        blocks = server.kv_blocks
+        began = time.perf_counter()
+        for seq in self.running:
+            if seq.context == len(seq.table) * KV_BLOCK:
+                seq.table.append(blocks.allocate())
+        input_ids = torch.tensor([[seq.tokens[-1]] for seq in self.running])
+        positions = torch.tensor([[seq.context] for seq in self.running])
+        for seq in self.running:
+            seq.context += 1
+        logits = self.forward(self.running, input_ids, positions, torch.ones_like(input_ids))
+        seqs = len(self.running)
+        self.running = [seq for seq, finished in zip(self.running, self.emit(self.running, logits)) if not finished]
+        server.log_line("decode", seqs, began, blocks.used())
+
+    def forward(self, seqs, input_ids, positions, q_mask):
+        """forward_paged over seqs (their block tables and contexts); returns the logits (len(seqs), vocab) on the GPU."""
+        server = self.server
+        width = max(len(seq.table) for seq in seqs)
+        block_table = torch.tensor([seq.table + [-1] * (width - len(seq.table)) for seq in seqs], dtype=torch.int32)
+        seq_lens = torch.tensor([seq.context for seq in seqs], dtype=torch.int32)
+        logits = model_lib.forward_paged(server.lib, server.config, server.weights, server.kv_blocks.k_pools,
+                                         server.kv_blocks.v_pools, input_ids.cuda(), positions.cuda(), q_mask.cuda(),
+                                         block_table.cuda(), seq_lens.cuda())
+        return logits
+
+    def emit(self, seqs, logits):
+        """Pass every sequence its next token (argmax of its row of logits); returns for each whether it is finished
+        (its blocks are then released)."""
+        tokens = logits.argmax(-1).tolist()
+        finished = []
+        for row, (seq, token) in enumerate(zip(seqs, tokens)):
+            if self.record_logits:
+                seq.logits.append(logits[row].float().cpu())
+            seq.tokens.append(token)
+            stopped = token in self.server.eos_token_ids and not seq.ignore_eos
+            done = stopped or len(seq.tokens) == seq.max_tokens
+            seq.emit(token, ("stop" if stopped else "length") if done else None)
+            if done:
+                self.server.kv_blocks.release(seq.table)
+            finished.append(done)
+        return finished

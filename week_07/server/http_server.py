@@ -10,7 +10,11 @@ request after every step; requests that arrive while a batch runs wait for the n
            request joins the batch only if the free blocks cover blocks_for(prompt tokens + max_tokens) for it and the
            requests before it in the batch; otherwise it stays first in the queue (no preemption). A request that needs
            more blocks than the whole pool is rejected with 400.
---log-steps prints one line per step (Server.log_step) and, in paged mode, one line when requests wait for free blocks.
+Mode full: continuous batching (server.Scheduler) on the paged cache: before every iteration the requests that arrived
+are queued; each iteration admits waiting requests (FCFS, fewer than --max-batch-size running, block reservation as in
+paged), prefills the admitted ones, decodes every running sequence one token, and drops finished ones at once.
+--log-steps prints one line per step (Server.log_line) and, in paged and full modes, one line when requests wait for free
+blocks.
 
 Usage (from week_07/):
     python -m server.http_server build/libqwen3_model.so Qwen/Qwen3-0.6B --mode kv --max-batch-size 4 --port 8000 [--log-steps]
@@ -28,7 +32,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from server.server import Server, blocks_for
+from server.server import Scheduler, Sequence, Server, blocks_for
 
 
 class Request:
@@ -84,6 +88,28 @@ def run_static(server, waiting, max_batch_size, generate):
 
         generate(input_ids, attention_mask, [r.max_tokens for r in batch], server.eos_token_ids, [r.ignore_eos for r in batch],
                  on_step)
+
+
+def run_continuous(server, waiting, max_batch_size):
+    """Engine thread of the full mode: Scheduler iterations, taking in the requests that arrived before each one."""
+    scheduler = Scheduler(server, max_batch_size)
+    while True:
+        if scheduler.idle():
+            scheduler.add(sequence_of(server, waiting.get()))
+        while not waiting.empty():
+            scheduler.add(sequence_of(server, waiting.get()))
+        scheduler.step()
+
+
+def sequence_of(server, request):
+    """The Scheduler sequence of a request: its token ids, and an emit that forwards every token to it."""
+
+    def emit(token, finish_reason):
+        request.send("token", token)
+        if finish_reason:
+            request.send("end", finish_reason)
+
+    return Sequence(server.tokenizer.encode(request.prompt), request.max_tokens, request.ignore_eos, emit)
 
 
 class TextStream:
@@ -174,17 +200,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("lib")
     parser.add_argument("model")
-    parser.add_argument("--mode", choices=["baseline", "kv", "paged"], default="baseline")
+    parser.add_argument("--mode", choices=["baseline", "kv", "paged", "full"], default="baseline")
     parser.add_argument("--max-batch-size", type=int, default=4)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-steps", action="store_true")
     parser.add_argument("--num-kv-blocks", type=int, default=256)
     args = parser.parse_args()
     # The model is loaded before the port opens, so /health answers only once it is ready.
-    server = Server(args.lib, args.model, args.log_steps, args.num_kv_blocks if args.mode == "paged" else 0)
+    server = Server(args.lib, args.model, args.log_steps, args.num_kv_blocks if args.mode in ("paged", "full") else 0)
     waiting = queue.Queue()
-    threading.Thread(target=run_static, args=(server, waiting, args.max_batch_size, server.generate_fn(args.mode)),
-                     daemon=True).start()
+    if args.mode == "full":
+        engine = threading.Thread(target=run_continuous, args=(server, waiting, args.max_batch_size), daemon=True)
+    else:
+        engine = threading.Thread(target=run_static, args=(server, waiting, args.max_batch_size, server.generate_fn(args.mode)),
+                                  daemon=True)
+    engine.start()
     uvicorn.run(create_app(server, waiting, args.model), host="0.0.0.0", port=args.port, log_level="warning")
 
 
