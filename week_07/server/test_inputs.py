@@ -12,6 +12,28 @@ RAW_PROMPTS = [
 CHAT_QUESTION = "中国的首都是哪个城市？只用一个词回答。"
 
 
+# Prompts of exactly BOUNDARY_PROMPT_TOKENS tokens (the first tokens of BOUNDARY_TEXT): with MAX_NEW_TOKENS new tokens each
+# crosses a KV block boundary (64 tokens) during decode: 60 at slot 64 (decode step 5), 64 at its first decode step, 110
+# (2 blocks after the prefill) at slot 128; each needs at least 2 blocks.
+BOUNDARY_PROMPT_TOKENS = [60, 64, 110]
+BOUNDARY_TEXT = (
+    "The old lighthouse stood at the edge of the cliff, where the land ended and the grey sea began. For more than a "
+    "hundred years its lamp had turned every night, warning the fishing boats away from the rocks below. The keeper, a "
+    "quiet woman named Elena, climbed the spiral stairs each evening at sunset, cleaned the great glass lens, and checked "
+    "the oil in the reservoir. She kept a logbook on a wooden desk by the window, and in it she wrote the weather, the "
+    "ships she saw passing on the horizon, and the birds that rested on the railing during storms. One winter night, a "
+    "small boat appeared out of the fog, drifting without lights toward the northern reef. Elena watched it through her "
+    "telescope, then ran down the stairs, lit a lantern, and hurried along the narrow path to the harbor, where the "
+    "fishermen were still mending their nets beside the fire."
+)
+
+
+def boundary_prompts(tokenizer):
+    """The BOUNDARY_PROMPT_TOKENS prompts: the first n tokens of BOUNDARY_TEXT, decoded back to text."""
+    ids = tokenizer.encode(BOUNDARY_TEXT)
+    return [tokenizer.decode(ids[:n]) for n in BOUNDARY_PROMPT_TOKENS]
+
+
 def test_prompts(tokenizer):
     """The 4 prompts; the third is the chat template text (enable_thinking=False) of CHAT_QUESTION."""
     chat = tokenizer.apply_chat_template([{"role": "user", "content": CHAT_QUESTION}], tokenize=False,

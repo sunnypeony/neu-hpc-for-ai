@@ -12,8 +12,8 @@ Status values: Not started / In progress / PR opened / Merged.
 |---|---|---|---|---|
 | 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | Merged |
 | 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | Merged |
-| 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | PR opened |
-| 3 | | PagedAttention (`paged` mode) | | Not started |
+| 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
+| 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | PR opened |
 | 4 | | Continuous batching (`full` mode) | | Not started |
 | 5 | | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | | Not started |
 | 6 | | Documentation (README rewritten) and submission | | Not started |
@@ -124,6 +124,59 @@ Status values: Not started / In progress / PR opened / Merged.
   the step time is dominated by a per-step cost that does not depend on the sequence length
 - KV cache memory, Qwen3-0.6B (28 layers, 8 KV heads, head_dim 128): 112 KiB per token slot; for batch 4 × (128 + 64) slots: 84 MiB (88,080,384 bytes)
 
+## Stage 3 output
+- Block size 64 tokens (`KV_BLOCK = ATTN_BC`). Reason: the attention kernels iterate over KV tiles of ATTN_BC = 64 keys; with a block of the same
+  size one KV tile is exactly one physical block, contiguous (kv_heads, 64, head_dim) in the pool, read with one partition-view tile load at
+  block index (block, kv_head, 0, 0); no gather inside a tile and no change to the tile shapes or the precision of the kv kernel. Smaller blocks
+  would need either a gather of several blocks per tile or smaller KV tiles (a different online-softmax grouping and more loop iterations);
+  larger ones waste more of each sequence's last block (on average 32 slots, 3.5 MiB for Qwen3-0.6B)
+- Kernels: `paged_store_kernel`, `paged_attention_kernel`, `launch_qwen3_attention_paged`; the layer and last-position model sequences now share
+  `launch_decoder_layer_with` / `launch_model_last_with` (lambdas), with the same launches in the same order for baseline and kv
+- Module test `Qwen3Attention+paged`: the Stage 2 cases and HF reference (`tests/kv_attention_inputs.py`; the regenerated kv database is
+  byte-identical to the Stage 2 generator's); block tables from `torch.Generator().manual_seed(1)`, rows' blocks in random order, 5 unused blocks,
+  every slot without a cached token filled with 100 × randn. 14 / 14 PASS, max abs error 6.250e-2, TOL 2^-3
+- TOL: same inputs, HF outputs and kernel rounding points as `Qwen3Attention+cache`, so the CPU replay (which computes the softmax in one piece and
+  does not depend on the tiling) gives the Stage 2 ratios: replay vs HF 2^-4.19 (output "0", case 6, row 1, token 59, column 2100), HF vs fp32
+  2^-4.26 (case 6, row 1, token 42, column 492), replay vs fp32 2^-4.77 (case 5, row 1, token 2, column 2193); TOL = 2^-3
+- paged kernel vs kv kernel on the same cases: new K and V identical in every case; attention output identical in every row without left padding
+  and in 8 of the 11 padded rows; max difference 9.77e-4 (case 5 row 1 and case 6 row 1, Qwen3-4B sizes, 150 and 220 pad slots; 4.88e-4 in case 13
+  row 1), about one bf16 step at those values. Cause: the kv kernel's KV tiles are aligned to cache slots including the left padding, the paged
+  kernel's to valid tokens, so the online softmax groups keys differently (and the keys sit at different lanes of a tile), which changes the fp32
+  rounding of the max / sum / PV accumulation
+- Server: `--mode paged`, `--num-kv-blocks` (default 256), admission rule, `kv_blocks` in the step log, `admission:` log line
+- Tests on Modal H100 (2026-11-02):
+  - Regression: every module test, D / E / L and H in baseline and kv, F / G: output identical to Stage 2 line by line
+  - paged, Qwen3-0.6B: D 0.928, E 4/4 identical to kv (prompt 1 near tie at step 3), H 13/13 identical to kv (including the mixed max_tokens batch);
+    L PASS, worst step 27 ratio 0.972. L matches kv exactly at steps 0, 1, 4, 6 and differs slightly from step 2 on: from step 2 the row that ended
+    at eos (row 2, the only row without padding) is no longer in the step, so the per-step maximum comes from the padded rows, where paged and kv
+    differ by the tile grouping above (not verified row by row)
+  - Few blocks: H with `--num-kv-blocks 2` (every request needs 1 block): 13 / 13 PASS, ids as with 256 blocks; the log shows 4 `admission:` lines
+    ("2 admitted; next request waits for KV blocks (needs 1, 0 free); 6 / 4 / 2 / 2 waiting"), batches of 2, and blocks released as rows finish
+    (e.g. `decode seqs 2 ... kv_blocks 1`)
+  - Block boundaries (added before the merge of #27): H now also sends 3 prompts of exactly 60, 64 and 110 tokens (`test_inputs.boundary_prompts`,
+    the first tokens of `BOUNDARY_TEXT`) at once with max_tokens 32; each must keep its length, cross a block boundary during decode and match HF on
+    the prompt alone. All three PASS in baseline, kv, paged (256 blocks) and paged with `--num-kv-blocks 4`, same statuses in every run: 60 tokens
+    identical to HF; 64 and 110 tokens near ties at steps 17 and 22 (HF top1 − top2 = 0, an exact tie in HF); blocks 1 → 2, 1 → 2, 2 → 3; at admission
+    they need 2, 2 and 3 blocks. With 4 blocks the step log shows: the 60-token request alone (it arrived first): prefill kv_blocks 1, 4 decode steps
+    at 1, then 2 from decode step 5 (slot 64), 0 when it finished; then `admission: 1 admitted; next request waits for KV blocks (needs 3, 2 free);
+    1 waiting` (the 110-token request waits while the 64-token one runs): prefill 1, 2 from the first decode step, 0 at the end; then the 110-token
+    request: prefill 2, 18 decode steps at 2, 3 from decode step 19 (slot 128), 0 at the end
+  - paged, Qwen3-4B: D 0.444, E 4/4 identical to HF, L PASS, worst step 13 ratio 1.240; peak GPU memory 8.22 GiB (kv 7.66 GiB; the 64-block pool is
+    576 MiB)
+- AIPerf (Qwen3-0.6B, Stage 1 workload, `--num-kv-blocks 256`, `--log-steps`):
+
+  | | baseline | kv | paged | vLLM |
+  |---|---|---|---|---|
+  | TTFT avg / p50 / p99 (ms) | 3876.6 / 3419.9 / 5991.5 | 2531.9 / 2571.9 / 2761.1 | 2548.6 / 2596.7 / 2752.7 | 30.41 / 29.64 / 41.37 |
+  | ITL avg / p50 / p99 (ms) | 83.13 / 93.23 / 95.35 | 41.36 / 42.07 / 43.00 | 41.39 / 41.93 / 42.90 | 2.179 / 2.178 / 2.354 |
+  | Output throughput (tokens/s) | 27.5 | 49.0 | 48.8 | 1505.2 |
+  | Request throughput (requests/s) | 0.430 | 0.766 | 0.763 | 23.54 |
+
+  (baseline and kv from Stage 2, vLLM from Stage 0.) paged: 18 batches, 1 and 3 alternating as before, prefill 54.0 ms, decode 40.3 ms avg, at most
+  9 blocks in use (3 × 3), no admission waits; usage 64 tokens for every request
+- Block pool memory: Qwen3-0.6B 7 MiB per block (64 tokens × 112 KiB), 256 blocks 1.75 GiB (1,879,048,192 bytes); Qwen3-4B 9 MiB per block
+  (36 layers), 64 blocks (test_server) 576 MiB
+
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
   is part of every module test; the generators still run HF on the CPU, so the expected outputs should be identical to the `week_04_05` ones. The workflow
@@ -155,6 +208,13 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 2: test L compares the logits our generation loop computed (recorded in the test by wrapping `model_lib.forward_kv` / `Server.forward`) with
   one HF fp32 and one HF bf16 forward over prompt + our tokens; rows are compared up to and including their first eos
 - Stage 2: the mixed-max_tokens batch in H is formed by sending one blocking request first; the step log is the evidence that the 4 ran together
+- Stage 3: the prefill keeps the left-padded (batch, prompt_len) layout for the computation (as kv), but only valid tokens are written to the pool
+  (`q_mask`); a pad query sees no key and outputs 0. Logical slot = position id, so the position id is also the write slot and the causal bound
+- Stage 3: decode steps run only the rows still generating (finished rows leave the step and release their blocks at once); the result keeps the
+  (batch, steps) shape with pad for finished rows, as baseline and kv
+- Stage 3: admission reserves blocks_for(prompt + max_tokens) per request (worst case), allocates lazily (prefill, then one block per boundary)
+- Stage 3: the layer / model call sequences were folded into lambda-taking bodies instead of a third copy
+- Stage 3: the block-boundary prompts are cut from one fixed text to exact token counts at test time (the tokenizer is not available locally)
 
 ## Open items
 - None

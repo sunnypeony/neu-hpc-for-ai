@@ -2,7 +2,7 @@
 server/test_http.py against it on localhost in the same container (test H; exit status is the result).
 
 Run from week_07/:
-    modal run -m modal_jobs.modal_http --model Qwen/Qwen3-0.6B --mode kv
+    modal run -m modal_jobs.modal_http --model Qwen/Qwen3-0.6B --mode paged [--num-kv-blocks 2]
 """
 import subprocess
 
@@ -16,9 +16,9 @@ app = modal.App("week07-qwen3-http", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT, volumes={HF_HOME: hf_cache})
-def run(model, mode):
+def run(model, mode, num_kv_blocks):
     lib = compile_module("model")
-    server = subprocess.Popen(server_command(lib, model, mode, log_steps=True), cwd=WORKDIR)
+    server = subprocess.Popen(server_command(lib, model, mode, log_steps=True, num_kv_blocks=num_kv_blocks), cwd=WORKDIR)
     wait_ready(server)
     status = run_script(["server.test_http", model])
     server.terminate()
@@ -27,5 +27,5 @@ def run(model, mode):
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline"):
-    raise SystemExit(run.remote(model, mode))
+def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline", num_kv_blocks: int = 0):
+    raise SystemExit(run.remote(model, mode, num_kv_blocks))

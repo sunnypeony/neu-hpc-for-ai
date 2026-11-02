@@ -9,6 +9,11 @@ H. every test prompt is sent once streaming and once not, plus one ignore_eos re
    MIXED_MAX_TOKENS at the same time, so that they wait together and form the next batch (with --max-batch-size 4; the
    server's --log-steps shows it). Passes when every request produces max_tokens tokens (fewer only when it ends at an
    eos) and its ids match HF's first max_tokens ids (compare_generation).
+   Then the block-boundary prompts (test_inputs.boundary_prompts, 60, 64 and 110 tokens) at the same time with max_tokens
+   MAX_NEW_TOKENS: passes when every prompt has its intended length, every request crosses a KV block boundary during
+   decode (blocks_for(prompt + new tokens - 1 stored slots) > blocks_for(prompt)), its ids match HF on that prompt alone
+   (compare_generation) and its text equals decode(ids). Each needs at least 2 blocks, so with a small pool
+   (--num-kv-blocks 4 in paged mode) some of them wait for free blocks (the server's --log-steps shows it).
 
 Usage (from week_07/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B
 """
@@ -22,8 +27,9 @@ import torch
 from transformers import AutoTokenizer
 
 from modal_jobs.aiperf_common import PORT
-from server.server import checkpoint_dir, until_eos
-from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, compare_generation, hf_model, test_prompts
+from server.server import blocks_for, checkpoint_dir, until_eos
+from server.test_inputs import (BOUNDARY_PROMPT_TOKENS, MAX_NEW_TOKENS, NEAR_TIE, boundary_prompts, compare_generation,
+                                hf_model, test_prompts)
 
 
 def complete(body):
@@ -50,13 +56,14 @@ model_name = sys.argv[1]
 directory = checkpoint_dir(model_name)
 tokenizer = AutoTokenizer.from_pretrained(directory)
 prompts = test_prompts(tokenizer)
+long_prompts = boundary_prompts(tokenizer)
 
 # HF reference: every prompt alone (no padding).
 model = hf_model(directory, torch.bfloat16)
 eos_token_ids = model.generation_config.eos_token_id
 hf_ids = []
 hf_step_logits = []
-for prompt in prompts:
+for prompt in prompts + long_prompts:
     input_ids = tokenizer(prompt, return_tensors="pt")["input_ids"].cuda()
     with torch.no_grad():
         output = model.generate(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), do_sample=False,
@@ -118,6 +125,27 @@ for row, (body, (text, ids, chunks)) in enumerate(zip(mixed, results)):
         print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:   {hf_ids[row][:max_tokens]}")
+        print(f"  ours ids: {ids}")
+
+# Block boundaries: every request crosses at least one KV block boundary during decode.
+bodies = [{"prompt": p, "max_tokens": MAX_NEW_TOKENS, "stream": True, "return_token_ids": True} for p in long_prompts]
+with ThreadPoolExecutor(len(bodies)) as pool:
+    results = list(pool.map(complete, bodies))
+for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
+    row = len(prompts) + i
+    prompt_tokens = len(tokenizer.encode(body["prompt"]))
+    crossed = blocks_for(prompt_tokens + len(ids) - 1) > blocks_for(prompt_tokens)
+    status, step, gap = compare_generation(hf_ids[row], ids, hf_step_logits[row])
+    ok = (prompt_tokens == BOUNDARY_PROMPT_TOKENS[i] and crossed and status != "differs"
+          and text == tokenizer.decode(ids, skip_special_tokens=True))
+    h_ok = h_ok and ok
+    print(f"H boundary prompt {prompt_tokens} tokens: {'PASS' if ok else 'FAIL'} ({status})  {len(ids)} tokens, blocks "
+          f"{blocks_for(prompt_tokens)} after the prefill -> {blocks_for(prompt_tokens + len(ids) - 1)}, "
+          f"needs {blocks_for(prompt_tokens + MAX_NEW_TOKENS)} at admission")
+    if step is not None:
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+    if not ok:
+        print(f"  HF ids:   {hf_ids[row]}")
         print(f"  ours ids: {ids}")
 
 print(f"{model_name}: H {'PASS' if h_ok else 'FAIL'}")
