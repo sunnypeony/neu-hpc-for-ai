@@ -66,3 +66,58 @@ inline void launch_qwen3_model(const void* input_ids, const void* positions, con
     launch_rmsnorm(x, (const bf16*)norm_w, (bf16*)normed, tokens, hidden, eps);
     launch_linear((const bf16*)normed, (const bf16*)lm_head_w, (bf16*)logits, tokens, vocab, hidden);
 }
+
+// out[b, :] = x[b, q_len - 1, :]. x: (batch, q_len, hidden), out: (batch, hidden). A copy; no rounding.
+// Grid: (batch, ceil(hidden / EMBED_BD)).
+__tile_global__ void last_token_kernel(const bf16* __restrict__ x, bf16* __restrict__ out, int batch, int q_len, int hidden) {
+    x = ct::assume_aligned(x, 16_ic);
+    out = ct::assume_aligned(out, 16_ic);
+    auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{batch, q_len, hidden}}, ct::shape<1, 1, EMBED_BD>{}};
+    auto out_view = ct::partition_view{ct::tensor_span{out, ct::extents{batch, hidden}}, ct::shape<1, EMBED_BD>{}};
+    int b = ct::bid().x;
+    int db = ct::bid().y;
+    out_view.store_masked(ct::reshape<ct::shape<1, EMBED_BD>>(x_view.load_masked(b, q_len - 1, db)), b, db);
+}
+
+inline void launch_last_token(const bf16* x, bf16* out, int batch, int q_len, int hidden) {
+    dim3 grid(batch, (hidden + EMBED_BD - 1) / EMBED_BD);
+    last_token_kernel<<<grid, 1>>>(x, out, batch, q_len, hidden);
+}
+
+// Qwen3ForCausalLM with a KV cache, one step for the q_len new tokens of every row: prefill (start = 0, q_len = the padded
+// prompt length) or decode (start = the number of filled slots, q_len = 1). input_ids, positions: (batch, q_len) int64;
+// mask: (batch, max_len) int64 over the cache slots; k_caches, v_caches: host arrays of num_layers device pointers, each
+// (batch, kv_heads, max_len, head_dim). The layers write the new K/V to slots start .. start + q_len - 1.
+// logits: (batch, vocab), for the last position of every row only (final norm and lm_head on those rows only).
+// Scratch buffers as in launch_qwen3_model with seq_len = q_len; sublayer also holds the gathered last rows.
+inline void launch_qwen3_model_kv(const void* input_ids, const void* positions, const void* mask, const void* embed_w,
+                                  const void* const* input_norm_w, const void* const* post_norm_w,
+                                  const void* const* q_w, const void* const* k_w, const void* const* v_w, const void* const* o_w,
+                                  const void* const* q_norm_w, const void* const* k_norm_w,
+                                  const void* const* gate_w, const void* const* up_w, const void* const* down_w,
+                                  const void* norm_w, const void* lm_head_w, void* const* k_caches, void* const* v_caches,
+                                  void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
+                                  void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
+                                  int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads, int kv_heads,
+                                  int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+    int tokens = batch * q_len;
+    bf16* x = (bf16*)hidden_a;
+    bf16* y = (bf16*)hidden_b;
+    launch_embedding((const long long*)input_ids, (const bf16*)embed_w, x, tokens, vocab, hidden);
+    for (int i = 0; i < num_layers; i++) {
+        launch_qwen3_decoder_layer_kv(x, (const bf16*)input_norm_w[i], (const bf16*)post_norm_w[i],
+                                      (const bf16*)q_w[i], (const bf16*)k_w[i], (const bf16*)v_w[i], (const bf16*)o_w[i],
+                                      (const bf16*)q_norm_w[i], (const bf16*)k_norm_w[i],
+                                      (const bf16*)gate_w[i], (const bf16*)up_w[i], (const bf16*)down_w[i],
+                                      (const long long*)positions, (const long long*)mask, (bf16*)k_caches[i], (bf16*)v_caches[i],
+                                      (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
+                                      (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
+                                      batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale);
+        bf16* done = y;
+        y = x;
+        x = done;
+    }
+    launch_last_token(x, (bf16*)sublayer, batch, q_len, hidden);
+    launch_rmsnorm((const bf16*)sublayer, (const bf16*)norm_w, (bf16*)normed, batch, hidden, eps);
+    launch_linear((const bf16*)normed, (const bf16*)lm_head_w, (bf16*)logits, batch, vocab, hidden);
+}

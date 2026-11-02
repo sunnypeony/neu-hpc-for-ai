@@ -42,3 +42,14 @@ def position_ids_for(attention_mask):
     """Left-padding position ids as in transformers GenerationMixin._prepare_position_ids_for_generation."""
     position_ids = attention_mask.long().cumsum(-1) - 1
     return position_ids.masked_fill(attention_mask == 0, 0)
+
+
+def cached_additive_mask(attention_mask, q_len):
+    """4-d mask (batch, 1, q_len, kv_len) passed to HF for q_len new queries after kv_len - q_len cached tokens: query i
+    (slot kv_len - q_len + i) may see key slot j when j <= kv_len - q_len + i and slot j is valid."""
+    kv_len = attention_mask.shape[1]
+    causal = torch.ones(kv_len, kv_len, dtype=torch.bool).tril()[kv_len - q_len:]
+    allowed = causal[None, None, :, :] & attention_mask.bool()[:, None, None, :]
+    zero = torch.tensor(0.0, dtype=torch.bfloat16)
+    minimum = torch.tensor(torch.finfo(torch.bfloat16).min, dtype=torch.bfloat16)
+    return torch.where(allowed, zero, minimum)

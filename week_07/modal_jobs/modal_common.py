@@ -85,7 +85,7 @@ def compile_and_run(module):
     return run_script([f"tests.run_{module}", str(database), lib])
 
 
-def server_command(lib, model, mode):
+def server_command(lib, model, mode, log_steps=False):
     """The command that starts server/http_server.py with --max-batch-size aiperf_common.CONCURRENCY on aiperf_common.PORT."""
-    return ["python", "-m", "server.http_server", lib, model, "--mode", mode, "--max-batch-size", str(CONCURRENCY),
-            "--port", str(PORT)]
+    return (["python", "-m", "server.http_server", lib, model, "--mode", mode, "--max-batch-size", str(CONCURRENCY),
+             "--port", str(PORT)] + (["--log-steps"] if log_steps else []))
