@@ -153,6 +153,14 @@ Status values: Not started / In progress / PR opened / Merged.
   - Few blocks: H with `--num-kv-blocks 2` (every request needs 1 block): 13 / 13 PASS, ids as with 256 blocks; the log shows 4 `admission:` lines
     ("2 admitted; next request waits for KV blocks (needs 1, 0 free); 6 / 4 / 2 / 2 waiting"), batches of 2, and blocks released as rows finish
     (e.g. `decode seqs 2 ... kv_blocks 1`)
+  - Block boundaries (added before the merge of #27): H now also sends 3 prompts of exactly 60, 64 and 110 tokens (`test_inputs.boundary_prompts`,
+    the first tokens of `BOUNDARY_TEXT`) at once with max_tokens 32; each must keep its length, cross a block boundary during decode and match HF on
+    the prompt alone. All three PASS in baseline, kv, paged (256 blocks) and paged with `--num-kv-blocks 4`, same statuses in every run: 60 tokens
+    identical to HF; 64 and 110 tokens near ties at steps 17 and 22 (HF top1 − top2 = 0, an exact tie in HF); blocks 1 → 2, 1 → 2, 2 → 3; at admission
+    they need 2, 2 and 3 blocks. With 4 blocks the step log shows: the 60-token request alone (it arrived first): prefill kv_blocks 1, 4 decode steps
+    at 1, then 2 from decode step 5 (slot 64), 0 when it finished; then `admission: 1 admitted; next request waits for KV blocks (needs 3, 2 free);
+    1 waiting` (the 110-token request waits while the 64-token one runs): prefill 1, 2 from the first decode step, 0 at the end; then the 110-token
+    request: prefill 2, 18 decode steps at 2, 3 from decode step 19 (slot 128), 0 at the end
   - paged, Qwen3-4B: D 0.444, E 4/4 identical to HF, L PASS, worst step 13 ratio 1.240; peak GPU memory 8.22 GiB (kv 7.66 GiB; the 64-block pool is
     576 MiB)
 - AIPerf (Qwen3-0.6B, Stage 1 workload, `--num-kv-blocks 256`, `--log-steps`):
@@ -206,6 +214,7 @@ Status values: Not started / In progress / PR opened / Merged.
   (batch, steps) shape with pad for finished rows, as baseline and kv
 - Stage 3: admission reserves blocks_for(prompt + max_tokens) per request (worst case), allocates lazily (prefill, then one block per boundary)
 - Stage 3: the layer / model call sequences were folded into lambda-taking bodies instead of a third copy
+- Stage 3: the block-boundary prompts are cut from one fixed text to exact token counts at test time (the tokenizer is not available locally)
 
 ## Open items
 - None

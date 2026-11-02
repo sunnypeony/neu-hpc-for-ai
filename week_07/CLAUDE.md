@@ -97,7 +97,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - Self-contained C++ programs (from Stage 9): `kernels/model.cuh` (`embedding_kernel` and the call sequence of Qwen3ForCausalLM `launch_qwen3_model`,
     shared by `modules/qwen3_model.cu` and `engine/qwen3_generate.cu`; `modules/qwen3_model.cu` keeps only the `extern "C"` wrapper), `engine/tokenizer.h` (tokenizer
     loading, encode, decode, shared by `engine/qwen3_generate.cu` and `engine/qwen3_tokenize.cpp`), `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`,
-    `engine/test_generate.py`, `modal_jobs/modal_generate.py`; `server/test_inputs.py` (test prompts, `MAX_NEW_TOKENS`, HF reference model) is shared by `server/test_server.py`
+    `engine/test_generate.py`, `modal_jobs/modal_generate.py`; `server/test_inputs.py` (test prompts, block-boundary prompts, `MAX_NEW_TOKENS`, HF reference model) is shared by `server/test_server.py`
     and `engine/test_generate.py`; `modal_jobs/modal_common.py` additionally has `compile_program()`
   - HTTP server (from Stage 1 of week_07): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
     `server/test_http.py` (test H), `modal_jobs/modal_http.py`; `Server.generate_ids` (`server/server.py`) is the generation loop of the baseline mode,
