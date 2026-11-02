@@ -7,11 +7,12 @@ E. generation: server.generate against HF generate(do_sample=False, use_cache=Fa
 L. logits of every generation step: with our generated tokens appended to the prompts, HF fp32 and HF bf16 give the logits
    of every step in one forward each. Passes when at every step, over the rows still generating,
    max|ours - HF fp32| <= 2 * max|HF bf16 - HF fp32|.
-The generation (E, L) uses the loop of mode (baseline or kv, Server.generate_fn); D is always one baseline forward.
+The generation (E, L) uses the loop of mode (baseline, kv or paged with a pool of TEST_KV_BLOCKS blocks,
+Server.generate_fn); D is always one baseline forward.
 HF fp32, HF bf16 and this implementation run one after another; each frees the GPU before the next; for L, HF fp32 and
 HF bf16 are loaded again after this implementation.
 
-Usage (from week_07/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv]
+Usage (from week_07/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv|paged]
 """
 import gc
 import sys
@@ -24,6 +25,8 @@ from server.server import Server, checkpoint_dir, until_eos
 from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, compare_generation, hf_model, test_prompts
 from tests.attention_inputs import position_ids_for
 from tests.runner import worst_ratio
+
+TEST_KV_BLOCKS = 64
 
 
 def free_gpu(name):
@@ -69,13 +72,15 @@ del model
 del output
 free_gpu("HF bf16")
 
-server = Server(lib_path, model_name)
+server = Server(lib_path, model_name, num_kv_blocks=TEST_KV_BLOCKS if mode == "paged" else 0)
 our_logits = server.forward(input_ids, attention_mask, position_ids).float().cpu()
 # Record the logits of every step (the last position of every row) as the generation loop of mode computes them.
 step_logits = []
-if mode == "kv":
-    forward_kv = model_lib.forward_kv
-    model_lib.forward_kv = lambda *args: (lambda out: step_logits.append(out.float().cpu()) or out)(forward_kv(*args))
+# kv and paged return the (rows, vocab) logits of the step; paged runs only the rows still generating, in row order.
+if mode in ("kv", "paged"):
+    name = f"forward_{mode}"
+    forward_step = getattr(model_lib, name)
+    setattr(model_lib, name, lambda *args: (lambda out: step_logits.append(out.float().cpu()) or out)(forward_step(*args)))
 else:
     forward = server.forward
     server.forward = lambda *args: (lambda out: step_logits.append(out[:, -1].float().cpu()) or out)(forward(*args))
@@ -128,7 +133,8 @@ worst = (0.0, None)
 for step in range(steps):
     rows = [row for row in range(len(prompts)) if step < lengths[row]]
     fp32 = hf_step_logits_by_dtype[torch.float32][rows, step]
-    ours_err = (step_logits[step][rows] - fp32).abs().max().item()
+    ours = step_logits[step] if mode == "paged" else step_logits[step][rows]
+    ours_err = (ours - fp32).abs().max().item()
     bf16_err = (hf_step_logits_by_dtype[torch.bfloat16][rows, step] - fp32).abs().max().item()
     ratio = ours_err / bf16_err
     l_ok = l_ok and ratio <= 2

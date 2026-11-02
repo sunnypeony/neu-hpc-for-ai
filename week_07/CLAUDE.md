@@ -114,6 +114,17 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `modules/qwen3_kv_attention.cu`, `tests/run_kv_attention.py`, `modal_jobs/modal_kv_attention.py` (class_name `Qwen3Attention+cache`, no
     pad-row policy in `runner.py`); `attention_inputs.cached_additive_mask`. KV layout per layer: K and V (batch, kv_heads, max_len, head_dim) bf16,
     K after k_norm and RoPE, allocated per batch with longest prompt + largest max_tokens slots; left-padded slots are masked
+  - Paged KV cache (from Stage 3 of week_07): in `kernels/attention.cuh` `KV_BLOCK` (= `ATTN_BC` = 64), `paged_store_kernel`,
+    `paged_attention_kernel` (fused, online softmax, reads K/V through the block table and per-row `seq_lens`, causal by position id) and
+    `launch_qwen3_attention_paged`; `launch_decoder_layer_with` (decoder_layer.cuh) and `launch_model_last_with` (model.cuh) are the shared bodies
+    of the layer / last-position model call sequences, taking the attention / layer as a lambda (baseline, kv and paged keep their launch order);
+    `launch_qwen3_decoder_layer_paged`, `launch_qwen3_model_paged`, `extern "C" qwen3_model_paged`; `model_lib.kv_pool()` / `forward_paged()`
+    (with `step_buffers()`, `layer_weights()`, `head_weights()`, `model_scalars()`, `pointers()` shared with `forward_kv()`); `server.KVBlocks`
+    (pools + free list), `server.blocks_for`, `Server.generate_ids_paged`; module test four files `tests/generate_paged_attention_test.py`,
+    `modules/qwen3_paged_attention.cu`, `tests/run_paged_attention.py`, `modal_jobs/modal_paged_attention.py` (class_name `Qwen3Attention+paged`);
+    `tests/kv_attention_inputs.py` (configurations, cases and the HF DynamicCache reference, shared by the kv and paged generators).
+    Pool layout per layer: K and V (num_blocks, kv_heads, KV_BLOCK, head_dim) bf16, views of one (num_layers, 2, num_blocks, ...) allocation; only
+    valid tokens are stored, logical slot = position id; block table (rows, max_blocks) int32
   - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
   - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -140,7 +151,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - `kv`: KV cache (prefill, then decode steps that process only the new token)
   - `paged`: KV cache + PagedAttention (the KV cache stored in fixed-size blocks, a block table per sequence)
   - `full`: `paged` + continuous batching (sequences join and leave the running batch at every step)
-- Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
+- Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L; paged with a pool of 64 blocks): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
 - Near-tie rule for generation comparisons (from Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
@@ -149,12 +160,15 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 
 ## Server
 - An OpenAI-compatible HTTP server implemented in Python (`server/http_server.py`, FastAPI + uvicorn); it uses the HF tokenizer
-- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv --max-batch-size 4 --port 8000 [--log-steps]`;
-  the model is loaded before the port opens
+- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv|paged --max-batch-size 4 --port 8000 [--log-steps]
+  [--num-kv-blocks 256]`; the model (and in paged mode the block pool of `--num-kv-blocks` blocks) is loaded before the port opens
 - Modes: `baseline` (`Server.generate_ids`) and `kv` (`Server.generate_ids_kv`: one prefill over the padded prompts, then decode steps of one token per
-  row at cache slot prompt_len + t, positions as in baseline); both use the static-batch scheduling below
+  row at cache slot prompt_len + t, positions as in baseline) and `paged` (`Server.generate_ids_paged`: the KV cache in the block pool; prefill
+  stores only the valid prompt tokens, blocks_for(prompt length) blocks per row; decode runs only the rows still generating and takes a new block
+  when a row crosses a block boundary; a row's blocks are released as soon as it finishes); all use the static-batch scheduling below
 - `--log-steps` (the per-step log exception of "Code style"): one line per step, `step prefill|decode seqs <rows still generating> time <ms>`;
-  in baseline the first step is called prefill and the others decode, although every step recomputes the whole sequence; KV blocks come in Stage 3
+  in baseline the first step is called prefill and the others decode, although every step recomputes the whole sequence; paged appends
+  `kv_blocks <blocks in use at the end of the step>`, and prints `admission: ...` when a request waits for free blocks
 - Endpoints: `GET /health` (200 once the model is loaded); `POST /v1/completions`
 - Fields of `/v1/completions` (only what AIPerf 0.13.0 sends and reads):
   - request: `prompt` (a single string), `max_tokens` (default 16), `stream`, `ignore_eos`, `stream_options.include_usage`;
@@ -170,6 +184,9 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   has finished (kv: the same batch through `Server.generate_ids_kv`), each at its own `max_tokens` / eos (unless `ignore_eos`), finished rows
   filled with pad; each new token is pushed to its request
   after every step; requests that arrive during a batch wait for the next batch
+- Admission in paged mode: a request joins the batch only if the free blocks cover blocks_for(prompt tokens + max_tokens) for it and for the
+  requests admitted before it; otherwise it (and everything after it, FIFO) stays in the queue for the next batch; no preemption. A request that
+  needs more blocks than the whole pool gets HTTP 400
 - AIPerf talks to it (and to vLLM) through the completions endpoint with streaming (`modal_jobs/modal_server_aiperf.py`)
 
 ## Code style

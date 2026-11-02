@@ -85,7 +85,9 @@ def compile_and_run(module):
     return run_script([f"tests.run_{module}", str(database), lib])
 
 
-def server_command(lib, model, mode, log_steps=False):
-    """The command that starts server/http_server.py with --max-batch-size aiperf_common.CONCURRENCY on aiperf_common.PORT."""
+def server_command(lib, model, mode, log_steps=False, num_kv_blocks=0):
+    """The command that starts server/http_server.py with --max-batch-size aiperf_common.CONCURRENCY on aiperf_common.PORT
+    (num_kv_blocks 0: the server's default pool size)."""
     return (["python", "-m", "server.http_server", lib, model, "--mode", mode, "--max-batch-size", str(CONCURRENCY),
-             "--port", str(PORT)] + (["--log-steps"] if log_steps else []))
+             "--port", str(PORT)] + (["--log-steps"] if log_steps else [])
+            + (["--num-kv-blocks", str(num_kv_blocks)] if num_kv_blocks else []))
