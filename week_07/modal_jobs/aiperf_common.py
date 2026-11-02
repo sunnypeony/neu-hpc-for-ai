@@ -1,6 +1,7 @@
 """Shared by modal_vllm_aiperf.py and modal_server_aiperf.py: the AIPerf install, the workloads, the AIPerf command, waiting
 for a server on localhost, running the configurations of a workload one after another in the server's container, and
 saving the results. The two scripts differ only in the image and how the server is started."""
+import gzip
 import subprocess
 import time
 import urllib.request
@@ -17,6 +18,9 @@ SERVER_LOG = "/root/server.log"
 CONCURRENCY = 4
 # Modal timeout of a workload run (several configurations in one container).
 WORKLOAD_TIMEOUT = 8 * 3600
+# AIPerf output files brought back (the summaries); the per-request records and inputs stay in the container, so that the
+# result of a workload stays small (a large function result is downloaded from a host the session's network may block).
+KEPT_FILES = ["profile_export_aiperf.json", "profile_export_aiperf.csv"]
 
 
 def config(name, isl, osl, concurrency=None, rate=None, osl_std=0, requests=None):
@@ -87,8 +91,8 @@ def wait_ready(server):
 
 def run_configs(model, configs):
     """Run AIPerf for every configuration against the server on localhost (its output in SERVER_LOG). Returns
-    {name: {"status", "seconds", "files"}}, files by path under the configuration's directory, including the part of the
-    server log written during the run (server_log.txt)."""
+    {name: {"status", "seconds", "files"}}: the KEPT_FILES of the configuration's directory and the part of the server log
+    written during the run, gzipped (server_log.txt.gz)."""
     results = {}
     for c in configs:
         directory = f"{ARTIFACTS}/{c['name']}"
@@ -101,8 +105,8 @@ def run_configs(model, configs):
         with open(SERVER_LOG, "rb") as log:
             log.seek(offset)
             server_log = log.read()
-        files = {str(p.relative_to(directory)): p.read_bytes() for p in Path(directory).rglob("*") if p.is_file()}
-        files["server_log.txt"] = server_log
+        files = {name: (Path(directory) / name).read_bytes() for name in KEPT_FILES if (Path(directory) / name).exists()}
+        files["server_log.txt.gz"] = gzip.compress(server_log)
         print(f"{c['name']}: exit {status}, {c['requests']} requests, {seconds:.0f} s", flush=True)
         results[c["name"]] = {"status": status, "seconds": seconds, "files": files, "requests": c["requests"]}
     return results
