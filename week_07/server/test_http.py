@@ -1,0 +1,97 @@
+"""End-to-end test of server/http_server.py (running on localhost:PORT) against HF, with a real checkpoint:
+H. every test prompt is sent once streaming and once not, plus one ignore_eos request, all at the same time
+   (max_tokens = MAX_NEW_TOKENS, return_token_ids = true). Passes when
+   1. the token ids of every request match HF generate(do_sample=False, use_cache=False) on that prompt alone
+      (test_inputs.compare_generation);
+   2. the text of every request (the concatenated chunks when streaming) equals decode(its token ids);
+   3. the ignore_eos request produces exactly max_tokens tokens.
+
+Usage (from week_07/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B
+"""
+import json
+import sys
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import torch
+from transformers import AutoTokenizer
+
+from modal_jobs.aiperf_common import PORT
+from server.server import checkpoint_dir, until_eos
+from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, compare_generation, hf_model, test_prompts
+
+
+def complete(body):
+    """POST /v1/completions; returns (text, token_ids, number of text chunks). A stream is read event by event."""
+    request = urllib.request.Request(f"http://localhost:{PORT}/v1/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request) as response:
+        if not body["stream"]:
+            choice = json.loads(response.read())["choices"][0]
+            return choice["text"], choice["token_ids"], 1
+        pieces = []
+        for line in response:
+            line = line.decode().strip()
+            if not line.startswith("data: ") or line == "data: [DONE]":
+                continue
+            choices = json.loads(line[len("data: "):])["choices"]
+            if choices:
+                pieces.append(choices[0]["text"])
+                token_ids = choices[0].get("token_ids", None)
+        return "".join(pieces), token_ids, len(pieces)
+
+
+model_name = sys.argv[1]
+directory = checkpoint_dir(model_name)
+tokenizer = AutoTokenizer.from_pretrained(directory)
+prompts = test_prompts(tokenizer)
+
+# HF reference: every prompt alone (no padding).
+model = hf_model(directory, torch.bfloat16)
+eos_token_ids = model.generation_config.eos_token_id
+hf_ids = []
+hf_step_logits = []
+for prompt in prompts:
+    input_ids = tokenizer(prompt, return_tensors="pt")["input_ids"].cuda()
+    with torch.no_grad():
+        output = model.generate(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), do_sample=False,
+                                use_cache=False, max_new_tokens=MAX_NEW_TOKENS, pad_token_id=model.generation_config.pad_token_id,
+                                eos_token_id=eos_token_ids, return_dict_in_generate=True, output_logits=True)
+    hf_ids.append(until_eos(output.sequences[0, input_ids.shape[1]:].tolist(), eos_token_ids))
+    hf_step_logits.append(torch.stack(output.logits, dim=1)[0].cpu())
+del model
+torch.cuda.empty_cache()
+
+# The chat prompt reaches eos after 2 tokens; with ignore_eos it must still produce MAX_NEW_TOKENS.
+IGNORE_EOS_PROMPT = 2
+bodies = [{"prompt": p, "max_tokens": MAX_NEW_TOKENS, "stream": stream, "return_token_ids": True, "temperature": 0.7}
+          for stream in (True, False) for p in prompts]
+bodies.append({"prompt": prompts[IGNORE_EOS_PROMPT], "max_tokens": MAX_NEW_TOKENS, "stream": True, "ignore_eos": True,
+               "return_token_ids": True})
+with ThreadPoolExecutor(len(bodies)) as pool:
+    results = list(pool.map(complete, bodies))
+
+h_ok = True
+for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
+    row = prompts.index(body["prompt"]) if i < 2 * len(prompts) else IGNORE_EOS_PROMPT
+    text_ok = text == tokenizer.decode(ids, skip_special_tokens=True)
+    if body.get("ignore_eos"):
+        status, step, gap = "ignore_eos", None, None
+        ids_ok = len(ids) == MAX_NEW_TOKENS
+    else:
+        status, step, gap = compare_generation(hf_ids[row], ids, hf_step_logits[row])
+        ids_ok = status != "differs"
+    ok = ids_ok and text_ok
+    h_ok = h_ok and ok
+    kind = "stream" if body["stream"] else "no stream"
+    print(f"H request {i} (prompt {row}, {kind}): {'PASS' if ok else 'FAIL'} ({status})  {len(ids)} tokens, {chunks} chunks, "
+          f"text {'= decode(ids)' if text_ok else 'DIFFERS from decode(ids)'}")
+    print(f"  text: {text!r}")
+    if step is not None:
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+    if not ok:
+        print(f"  HF ids:   {hf_ids[row]}")
+        print(f"  ours ids: {ids}")
+
+print(f"{model_name}: H {'PASS' if h_ok else 'FAIL'}")
+sys.exit(0 if h_ok else 1)

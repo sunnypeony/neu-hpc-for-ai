@@ -10,8 +10,8 @@ Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
-| 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | PR opened |
-| 1 | | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | | Not started |
+| 0 | week_07-stage-0-setup | Environment and rules: copy `week_04_05/` to `week_07/`, update CLAUDE.md, switch to H100 / sm_90 and rerun the regression tests, vLLM + AIPerf smoke test (Qwen3-0.6B) | [#23](https://github.com/sunnypeony/neu-hpc-for-ai/pull/23) | Merged |
+| 1 | week_07-stage-1-server | OpenAI-compatible HTTP server and the `baseline` mode; our server connected to AIPerf | [#25](https://github.com/sunnypeony/neu-hpc-for-ai/pull/25) | PR opened |
 | 2 | | KV cache (`kv` mode) | | Not started |
 | 3 | | PagedAttention (`paged` mode) | | Not started |
 | 4 | | Continuous batching (`full` mode) | | Not started |
@@ -54,6 +54,38 @@ Status values: Not started / In progress / PR opened / Merged.
   `Qwen3ForCausalLM` 10 / 10 (2.625); `modal_server` 0.6B D this implementation vs fp32 3.180e-1, HF bf16 vs fp32 2.639e-1, ratio 1.205, E 4 / 4;
   `modal_generate` 0.6B F 13 / 13, G 4 / 4
 
+## Stage 1 output
+- `server/http_server.py`: OpenAI-compatible server (FastAPI + uvicorn), `/health`, `/v1/completions` (stream and not), baseline mode (see CLAUDE.md "Server")
+- `server/server.py`: `generate_ids` gains per-row `max_new_tokens` / `ignore_eos` and an `on_step` callback; unchanged behaviour without them (tests D / E
+  give the same numbers as Stage 0); the forward (`model_lib.forward`, the kernels) is not changed
+- `server/test_http.py` + `modal_jobs/modal_http.py`: test H; `server/test_inputs.py`: the Stage 0 measurement added to the NEAR_TIE comment (value 0.5 unchanged)
+- `modal_jobs/aiperf_common.py` (new, AIPerf command shared), `modal_jobs/modal_vllm_aiperf.py` (uses it), `modal_jobs/modal_server_aiperf.py` (new),
+  `modal_jobs/modal_common.py` (fastapi, uvicorn, AIPerf venv in our image; `server_command()`)
+- Tests on Modal H100 (2026-11-02):
+  - E, Qwen3-0.6B: D PASS (ratio 0.928, same as Stage 0), E 4 / 4 (prompt 1 near tie at step 3, gap 0.125, as in Stage 0)
+  - H, Qwen3-0.6B (`--max-batch-size 4`, 9 concurrent requests): 9 / 9 PASS. Against HF on each prompt alone: prompt 0 (stream and not) near tie at
+    step 26 (gap 0.125), prompt 1 (stream and not) near tie at step 3 (gap 0.125), prompts 2 and 3 identical; every text equals decode(ids);
+    the ignore_eos request (chat prompt, eos at step 2 otherwise) produced exactly 32 tokens
+  - E, Qwen3-4B: D PASS (ours vs fp32 1.259e-1, HF bf16 vs fp32 2.837e-1, ratio 0.444), E 4 / 4 all identical (no divergence, so no near-tie data);
+    peak GPU memory HF fp32 15.18 GiB, HF bf16 7.72 GiB, this implementation 7.72 GiB
+- AIPerf, Qwen3-0.6B, same workload as the Stage 0 vLLM run (input 128 / output 64, concurrency 4, 32 requests, warm-up 4, seed 0), our server baseline
+  `--max-batch-size 4` vs vLLM 0.32.0:
+
+  | | ours baseline | vLLM |
+  |---|---|---|
+  | TTFT avg / p50 / p99 (ms) | 3872.9 / 3421.5 / 5987.0 | 30.41 / 29.64 / 41.37 |
+  | ITL avg / p50 / p99 (ms) | 83.01 / 93.07 / 95.15 | 2.179 / 2.178 / 2.354 |
+  | Output throughput (tokens/s) | 27.5 | 1505.2 |
+  | Request throughput (requests/s) | 0.431 | 23.54 |
+  | Request latency avg (ms) | 9096.3 | 167.6 |
+
+  Output length: `usage.completion_tokens` 64 for every request (min = max = 64) on both servers, so ignore_eos works; AIPerf's own
+  `output_sequence_length` (it re-tokenizes the returned text) is 63.94 avg (min 62) on both, `osl_mismatch_count` 0. Output files in
+  `build/aiperf/ours-baseline-Qwen3-0.6B/` (not committed)
+- vLLM rerun after moving the AIPerf command to `aiperf_common.py` (same command): exit 0; TTFT 20.34 ms, ITL 1.638 ms, 2044.2 tokens/s,
+  31.97 requests/s, usage 64 tokens per request. The vLLM column above is the Stage 0 run; this small workload (1.4 s) varies by about 30%
+  between runs
+
 ## Important decisions
 - Stage 0: the test databases are generated inside the Modal container (`modal_common.compile_and_run`) instead of locally, so that "regenerate on the H100"
   is part of every module test; the generators still run HF on the CPU, so the expected outputs should be identical to the `week_04_05` ones. The workflow
@@ -70,6 +102,14 @@ Status values: Not started / In progress / PR opened / Merged.
   HF's top1 − top2 logit gap at the first divergent step is below `NEAR_TIE = 0.5`, and compare only up to that step (`server/test_inputs.compare_generation`).
   Threshold: the top logits of Qwen3 are about 16–64, where one bf16 step is 0.125–0.25; HF bf16 and this implementation round independently, so 2 of the
   larger steps (0.5) is taken as a tie. The observed flip (0.125) is 4× below it. G still requires identical text when the ids are identical
+- Stage 1: the HTTP server is a new file `server/http_server.py` using `Server` from `server/server.py` (weights, tokenizer, forward); the baseline
+  generation loop stays in `Server.generate_ids`, extended with optional per-row `max_new_tokens` / `ignore_eos` and `on_step` (rather than a copy of
+  the loop in the server), so tests D / E exercise the same loop as the HTTP server
+- Stage 1: FastAPI 0.146.0 + uvicorn 0.54.0 (SSE through `StreamingResponse`); the engine runs in one thread, requests talk to it through a
+  `queue.Queue` (waiting requests) and a per-request `asyncio.Queue` (tokens)
+- Stage 1: streamed text is computed by decoding all tokens so far (skip_special_tokens) and sending the new suffix, held back while it ends in U+FFFD
+- Stage 1: the streaming response sends the usage event only when `stream_options.include_usage` is set (AIPerf always sets it)
+- Stage 1: the AIPerf workload, command and install are in `modal_jobs/aiperf_common.py`; the vLLM run is unchanged (same command, same image layers)
 
 ## Open items
 - None

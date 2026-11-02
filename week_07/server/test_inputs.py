@@ -28,6 +28,8 @@ def hf_model(directory, dtype):
 # step is below NEAR_TIE; the comparison stops there. The top logits of Qwen3 are about 16-64, where one bf16 step is
 # 0.125-0.25; HF bf16 and this implementation round independently, so a gap within 2 of the larger steps is a tie.
 # (Stage 0 of week_07: on the H100, HF bf16 flipped at a gap of 0.125 where the A10 run agreed with ours.)
+# Measured in Stage 0 on Qwen3-0.6B (prompt '北京是中国的'): gap 0.125 at the divergent step; max|ours - HF| over the
+# vocabulary at the steps of that row up to the divergence is 0.25-0.41.
 NEAR_TIE = 0.5
 
 

@@ -49,6 +49,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   - The single header `json.hpp` of nlohmann/json v3.11.3 (GitHub release), placed at `/opt/nlohmann/nlohmann/json.hpp`
   - The executables do not depend on Python at run time (the tokenizer library is linked statically)
 - The `week_04_05` benchmark `modal_jobs/modal_benchmark.py` also uses `modal_common.GPU` (H100): sm_90 binaries do not run on an A100
+- Our image (from Stage 1) also pip installs `fastapi==0.146.0`, `uvicorn==0.54.0`, `uv`, and `aiperf==0.13.0` in the venv `/opt/aiperf` (same as the vLLM image)
 - vLLM and AIPerf (from Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
   `vllm==0.32.0` installed with uv), not mixed with our image; `aiperf==0.13.0` is installed in a separate venv (`/opt/aiperf`) of that image;
   `vllm serve` and `aiperf profile` run in the same H100 container and AIPerf connects to `localhost`;
@@ -98,6 +99,13 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     loading, encode, decode, shared by `engine/qwen3_generate.cu` and `engine/qwen3_tokenize.cpp`), `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`,
     `engine/test_generate.py`, `modal_jobs/modal_generate.py`; `server/test_inputs.py` (test prompts, `MAX_NEW_TOKENS`, HF reference model) is shared by `server/test_server.py`
     and `engine/test_generate.py`; `modal_jobs/modal_common.py` additionally has `compile_program()`
+  - HTTP server (from Stage 1 of week_07): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
+    `server/test_http.py` (test H), `modal_jobs/modal_http.py`; `Server.generate_ids` (`server/server.py`) is the generation loop of the baseline mode,
+    shared by `server.generate` (tests D / E), the benchmark and the HTTP server: per-row `max_new_tokens` and `ignore_eos` and an `on_step` callback,
+    with the week_04_05 behaviour when they are not given
+  - AIPerf (from Stage 1 of week_07): `modal_jobs/aiperf_common.py` (the AIPerf install, `aiperf_command()`, the workload, `wait_ready()`, saving the
+    output files), shared by `modal_jobs/modal_vllm_aiperf.py` and `modal_jobs/modal_server_aiperf.py`, which differ only in the image and how the
+    server is started; `modal_common.server_command()` starts our server (shared by `modal_server_aiperf.py` and `modal_http.py`)
   - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
   - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -132,8 +140,24 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 - `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program of `week_04_05` (baseline generation process)
 
 ## Server
-- An OpenAI-compatible HTTP server implemented in Python (in `server/`); it may use the HF tokenizer
-- AIPerf talks to it (and to vLLM) through the completions endpoint with streaming
+- An OpenAI-compatible HTTP server implemented in Python (`server/http_server.py`, FastAPI + uvicorn); it uses the HF tokenizer
+- Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline --max-batch-size 4 --port 8000`;
+  the model is loaded before the port opens
+- Endpoints: `GET /health` (200 once the model is loaded); `POST /v1/completions`
+- Fields of `/v1/completions` (only what AIPerf 0.13.0 sends and reads):
+  - request: `prompt` (a single string), `max_tokens` (default 16), `stream`, `ignore_eos`, `stream_options.include_usage`;
+    `model`, `temperature` and other sampling fields are accepted and ignored (always greedy)
+  - response: `id`, `object: "text_completion"`, `created`, `model`, `choices[0]` (`index`, `text`, `logprobs: null`, `finish_reason`: `stop` at eos,
+    `length` at `max_tokens`), `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`)
+  - `stream: true`: SSE, one `data:` event per token with new text, a final event with `finish_reason`, a usage event (empty `choices`) when
+    `include_usage`, then `data: [DONE]`; the concatenated texts equal `tokenizer.decode(all generated tokens, skip_special_tokens=True)`; text
+    ending in an incomplete multi-byte character is held back until it is complete
+  - `return_token_ids: true` (non-standard, tests only, AIPerf never sends it): the last choice also carries `token_ids` (every generated token)
+- baseline scheduling (static batch): when the engine thread is idle it takes up to `--max-batch-size` waiting requests (FIFO), runs
+  `Server.generate_ids` on them (left padding + attention mask, a full forward over the whole sequence every step) until every request of the batch
+  has finished, each at its own `max_tokens` / eos (unless `ignore_eos`), finished rows filled with pad; each new token is pushed to its request
+  after every step; requests that arrive during a batch wait for the next batch
+- AIPerf talks to it (and to vLLM) through the completions endpoint with streaming (`modal_jobs/modal_server_aiperf.py`)
 
 ## Code style
 - Short, plain, readable; one assignment per line; no extra defensive checks

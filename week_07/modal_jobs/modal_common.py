@@ -4,6 +4,8 @@ from pathlib import Path
 
 import modal
 
+from modal_jobs.aiperf_common import CONCURRENCY, INSTALL_AIPERF, PORT
+
 # week_07/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
 # the project is imported and run from its root as locally (python -m <package>.<module>).
 WORKDIR = "/root/week_07"
@@ -29,6 +31,9 @@ image = (
         f"mkdir -p {NLOHMANN_JSON}/nlohmann && curl -sSL -o {NLOHMANN_JSON}/nlohmann/json.hpp https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp",
     )
     .pip_install("torch==2.14.1", "safetensors==0.8.0", "sqlalchemy>=2.0", "numpy", "transformers==5.20.1")
+    # The HTTP server (server/http_server.py), and AIPerf in its own venv (modal_jobs/aiperf_common.py).
+    .pip_install("fastapi==0.146.0", "uvicorn==0.54.0", "uv")
+    .run_commands(INSTALL_AIPERF)
     .env({"HF_HOME": HF_HOME})
     .workdir(WORKDIR)
     .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "build", "docs", ".venv", "__debug__", ".DS_Store"])
@@ -78,3 +83,9 @@ def compile_and_run(module):
     if status:
         return status
     return run_script([f"tests.run_{module}", str(database), lib])
+
+
+def server_command(lib, model, mode):
+    """The command that starts server/http_server.py with --max-batch-size aiperf_common.CONCURRENCY on aiperf_common.PORT."""
+    return ["python", "-m", "server.http_server", lib, model, "--mode", mode, "--max-batch-size", str(CONCURRENCY),
+            "--port", str(PORT)]
