@@ -95,6 +95,7 @@ def run_continuous(server, waiting, max_batch_size):
     scheduler = Scheduler(server, max_batch_size)
     while True:
         if scheduler.idle():
+            server.end_iterations()
             scheduler.add(sequence_of(server, waiting.get()))
         while not waiting.empty():
             scheduler.add(sequence_of(server, waiting.get()))

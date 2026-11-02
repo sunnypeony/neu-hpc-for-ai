@@ -52,9 +52,12 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 - Our image (from Stage 1) also pip installs `fastapi==0.146.0`, `uvicorn==0.54.0`, `uv`, and `aiperf==0.13.0` in the venv `/opt/aiperf` (same as the vLLM image)
 - vLLM and AIPerf (from Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
   `vllm==0.32.0` installed with uv), not mixed with our image; `aiperf==0.13.0` is installed in a separate venv (`/opt/aiperf`) of that image;
-  `vllm serve` and `aiperf profile` run in the same H100 container and AIPerf connects to `localhost`;
+  `vllm serve` and `aiperf profile` run in the same H100 container and AIPerf connects to `localhost`; from Stage 5 vLLM runs with
+  `--no-enable-prefix-caching`;
   AIPerf uses the completions endpoint with streaming, `--extra-inputs '{"ignore_eos": true, "temperature": 0}'` and `--tokenizer` set to the same Qwen3 model;
-  its output files are copied to `build/aiperf/<server>-<model>/` (not committed)
+  per configuration the AIPerf summaries (`profile_export_aiperf.json` / `.csv`), the gzipped server log of the run and `run.txt` (requests,
+  seconds, exit status) are copied to `build/aiperf/<server>-<model>/<workload>/<configuration>/` (not committed; only the summaries are brought
+  back so the Modal function result stays small)
 - Using the modal client in a cloud session (through an HTTPS proxy) requires `pip install 'modal[api-proxy-support]'`
 
 ## Workflow (every module follows this process)
@@ -129,6 +132,11 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     context, reservation) and `server.Scheduler` (iteration-level scheduling on `server.kv_blocks`, `step()` = admission, prefill, decode, finish),
     used by `http_server.run_continuous` (with `sequence_of`) and by the staggered-arrival test of `server/test_server.py` (mode full); no new kernel
     (prefill and decode go through `model_lib.forward_paged`); `Server.log_line` (one step-log line, `Server.log_step` uses it)
+  - AIPerf measurements (from Stage 5 of week_07): workloads `smoke`, `W1`–`W6` (`aiperf_common.WORKLOADS`, `workload()`; W6 rates given at
+    run time) and `aiperf_common.run_configs()` (every configuration of a workload in one server container), used by both AIPerf scripts
+    (`--workload-name`, `--only`, `--requests`, `--repeat`, `--rates`; ours also `--max-batch-size`, `--num-kv-blocks`); results in
+    `benchmark/aiperf_results.md`; step log fields `iter` (iteration start to start) and `kv_tokens` / `kv_slots` (`Server.begin_iteration`,
+    `end_iterations`, `kv_log`)
   - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
   - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -171,7 +179,9 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   row at cache slot prompt_len + t, positions as in baseline) and `paged` (`Server.generate_ids_paged`: the KV cache in the block pool; prefill
   stores only the valid prompt tokens, blocks_for(prompt length) blocks per row; decode runs only the rows still generating and takes a new block
   when a row crosses a block boundary; a row's blocks are released as soon as it finishes); all use the static-batch scheduling below
-- `--log-steps` (the per-step log exception of "Code style"): one line per step, `step prefill|decode seqs <rows still generating> time <ms>`;
+- `--log-steps` (the per-step log exception of "Code style"): one line per step, `step prefill|decode seqs <rows still generating> time <ms>`,
+  printed at the start of the next iteration with `iter <ms>` (the iteration's total time, start to start; kv, paged and full also print
+  `kv_tokens` / `kv_slots`, the running sequences' stored tokens and the allocated slots);
   in baseline the first step is called prefill and the others decode, although every step recomputes the whole sequence; paged appends
   `kv_blocks <blocks in use at the end of the step>`, and prints `admission: ...` when a request waits for free blocks; full logs one prefill
   line (`seqs` = sequences admitted, `running <sequences already running>`) and one decode line (`seqs` = sequences decoded) per iteration

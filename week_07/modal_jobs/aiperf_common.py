@@ -1,5 +1,8 @@
-"""Shared by modal_vllm_aiperf.py and modal_server_aiperf.py: the AIPerf install, its command and workload, and waiting for
-a server on localhost to be ready. The two scripts differ only in the image and how the server is started."""
+"""Shared by modal_vllm_aiperf.py and modal_server_aiperf.py: the AIPerf install, the workloads, the AIPerf command, waiting
+for a server on localhost, running the configurations of a workload one after another in the server's container, and
+saving the results. The two scripts differ only in the image and how the server is started."""
+import gzip
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -10,25 +13,67 @@ AIPERF = "/opt/aiperf/bin/aiperf"
 INSTALL_AIPERF = f"uv venv --python 3.12 /opt/aiperf && uv pip install --python /opt/aiperf/bin/python aiperf=={AIPERF_VERSION}"
 PORT = 8000
 ARTIFACTS = "/root/aiperf"
-# Small workload: fixed input and output lengths, a few concurrent requests.
-INPUT_TOKENS = 128
-OUTPUT_TOKENS = 64
+SERVER_LOG = "/root/server.log"
+# Concurrency of the smoke workload, also the --max-batch-size of our server when none is given.
 CONCURRENCY = 4
-REQUESTS = 32
-WARMUP_REQUESTS = 4
+# Modal timeout of a workload run (several configurations in one container).
+WORKLOAD_TIMEOUT = 8 * 3600
+# AIPerf output files brought back (the summaries); the per-request records and inputs stay in the container, so that the
+# result of a workload stays small (a large function result is downloaded from a host the session's network may block).
+KEPT_FILES = ["profile_export_aiperf.json", "profile_export_aiperf.csv"]
 
 
-def aiperf_command(model):
+def config(name, isl, osl, concurrency=None, rate=None, osl_std=0, requests=None):
+    """One AIPerf configuration: input / output lengths (output stddev for W4), a fixed concurrency or a Poisson request
+    rate. Requests: at least 4 x concurrency and 32 (64 for a rate); warm-up: max(4, concurrency) requests."""
+    load = concurrency if concurrency else 0
+    return {"name": name, "isl": isl, "osl": osl, "osl_std": osl_std, "concurrency": concurrency, "rate": rate,
+            "requests": requests or (max(32, 4 * load) if concurrency else 64), "warmup": max(4, load)}
+
+
+# Stage 5 workloads (W6 takes its rates at run time, see workload()).
+WORKLOADS = {
+    # Stages 0-4: the Qwen3-0.6B smoke workload.
+    "smoke": [config("smoke", 128, 64, concurrency=CONCURRENCY)],
+    # W1 single request: prefill cost and decode time per token against the context length.
+    "W1": [config(f"isl{isl}", isl, 128, concurrency=1) for isl in (128, 512, 2048)],
+    # W2 concurrency sweep: throughput against latency, batching efficiency.
+    "W2": [config(f"c{c}", 512, 128, concurrency=c) for c in (1, 4, 8, 16, 32)],
+    # W3 prefill-heavy against decode-heavy.
+    "W3": [config("isl2048-osl32", 2048, 32, concurrency=8), config("isl128-osl512", 128, 512, concurrency=8)],
+    # W4 very different output lengths: static batches against continuous batching.
+    "W4": [config("osl256-std128", 512, 256, concurrency=8, osl_std=128)],
+    # W5 long sequences at high concurrency: KV memory utilization (ISL 1024 instead of 2048: the 32 x 2048 prefill of our
+    # server takes about 108 s on Qwen3-4B, human decision in Stage 5).
+    "W5": [config("isl1024-osl256-c32", 1024, 256, concurrency=32)],
+}
+
+
+def workload(name, rates="", only="", requests=0, repeat=1):
+    """The configurations of a workload: W6 is ISL 512 / OSL 128 at the Poisson request rates of rates ("0.5,1,2");
+    only keeps one configuration by name; requests overrides its request count; repeat runs each configuration that
+    many times (names get -r<i>)."""
+    configs = [config(f"rate{r}", 512, 128, rate=float(r)) for r in rates.split(",")] if name == "W6" else WORKLOADS[name]
+    configs = [c for c in configs if not only or c["name"] == only]
+    if requests:
+        configs = [c | {"requests": requests} for c in configs]
+    if repeat > 1:
+        configs = [c | {"name": f"{c['name']}-r{i}"} for c in configs for i in range(1, repeat + 1)]
+    return configs
+
+
+def aiperf_command(model, c, artifact_dir):
     # completions endpoint + streaming: the raw prompt is sent (no chat template, no Qwen3 thinking); ignore_eos makes
-    # every request produce exactly OUTPUT_TOKENS tokens; temperature 0 makes vLLM decode greedily like our server.
+    # every request produce exactly its max_tokens; temperature 0 makes vLLM decode greedily like our server.
+    load = ["--concurrency", str(c["concurrency"])] if c["concurrency"] else ["--request-rate", str(c["rate"]), "--arrival-pattern", "poisson"]
     return [AIPERF, "profile", "--model", model, "--tokenizer", model, "--url", f"http://localhost:{PORT}",
             "--endpoint-type", "completions", "--streaming",
-            "--synthetic-input-tokens-mean", str(INPUT_TOKENS), "--synthetic-input-tokens-stddev", "0",
-            "--output-tokens-mean", str(OUTPUT_TOKENS), "--output-tokens-stddev", "0",
+            "--synthetic-input-tokens-mean", str(c["isl"]), "--synthetic-input-tokens-stddev", "0",
+            "--output-tokens-mean", str(c["osl"]), "--output-tokens-stddev", str(c["osl_std"]),
             "--extra-inputs", '{"ignore_eos": true, "temperature": 0}',
-            "--concurrency", str(CONCURRENCY), "--request-count", str(REQUESTS),
-            "--warmup-request-count", str(WARMUP_REQUESTS), "--random-seed", "0",
-            "--ui-type", "simple", "--artifact-dir", ARTIFACTS]
+            *load, "--request-count", str(c["requests"]), "--warmup-request-count", str(c["warmup"]),
+            "--random-seed", "0", "--request-timeout-seconds", str(WORKLOAD_TIMEOUT),
+            "--ui-type", "simple", "--artifact-dir", artifact_dir]
 
 
 def wait_ready(server):
@@ -44,15 +89,37 @@ def wait_ready(server):
     raise SystemExit(f"server exited with status {server.returncode}")
 
 
-def artifacts():
-    """The AIPerf output files by path relative to ARTIFACTS."""
-    return {str(p.relative_to(ARTIFACTS)): p.read_bytes() for p in Path(ARTIFACTS).rglob("*") if p.is_file()}
+def run_configs(model, configs):
+    """Run AIPerf for every configuration against the server on localhost (its output in SERVER_LOG). Returns
+    {name: {"status", "seconds", "files"}}: the KEPT_FILES of the configuration's directory and the part of the server log
+    written during the run, gzipped (server_log.txt.gz)."""
+    results = {}
+    for c in configs:
+        directory = f"{ARTIFACTS}/{c['name']}"
+        command = aiperf_command(model, c, directory)
+        print(" ".join(command), flush=True)
+        offset = Path(SERVER_LOG).stat().st_size
+        began = time.time()
+        status = subprocess.run(command).returncode
+        seconds = time.time() - began
+        with open(SERVER_LOG, "rb") as log:
+            log.seek(offset)
+            server_log = log.read()
+        files = {name: (Path(directory) / name).read_bytes() for name in KEPT_FILES if (Path(directory) / name).exists()}
+        files["server_log.txt.gz"] = gzip.compress(server_log)
+        print(f"{c['name']}: exit {status}, {c['requests']} requests, {seconds:.0f} s", flush=True)
+        results[c["name"]] = {"status": status, "seconds": seconds, "files": files, "requests": c["requests"]}
+    return results
 
 
-def save(files, name):
-    """Write the returned AIPerf output files to build/aiperf/<name>/ locally."""
-    out = Path("build/aiperf") / name
-    for path, data in files.items():
-        (out / path).parent.mkdir(parents=True, exist_ok=True)
-        (out / path).write_bytes(data)
-    print(f"AIPerf output written to {out}")
+def save(results, name):
+    """Write the results of run_configs to build/aiperf/<name>/<config>/ locally (plus run.txt: requests, seconds,
+    exit status); returns the worst exit status."""
+    for config_name, result in results.items():
+        out = Path("build/aiperf") / name / config_name
+        for path, data in result["files"].items():
+            (out / path).parent.mkdir(parents=True, exist_ok=True)
+            (out / path).write_bytes(data)
+        (out / "run.txt").write_text(f"requests {result['requests']} seconds {result['seconds']:.1f} exit {result['status']}\n")
+        print(f"{name}/{config_name}: {result['requests']} requests, {result['seconds']:.0f} s, exit {result['status']} -> {out}")
+    return max(result["status"] for result in results.values())
