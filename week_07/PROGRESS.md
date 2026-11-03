@@ -15,8 +15,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 2 | week_07-stage-2-kv | KV cache (`kv` mode) | [#26](https://github.com/sunnypeony/neu-hpc-for-ai/pull/26) | Merged |
 | 3 | week_07-stage-3-paged | PagedAttention (`paged` mode) | [#27](https://github.com/sunnypeony/neu-hpc-for-ai/pull/27) | Merged |
 | 4 | week_07-stage-4-full | Continuous batching (`full` mode) | [#28](https://github.com/sunnypeony/neu-hpc-for-ai/pull/28) | Merged |
-| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | [#29](https://github.com/sunnypeony/neu-hpc-for-ai/pull/29) | PR opened |
-| 6 | | Documentation (README rewritten) and submission | | Not started |
+| 5 | week_07-stage-5-aiperf | AIPerf measurements (Qwen3-4B, H100): vLLM and our server in every mode | [#29](https://github.com/sunnypeony/neu-hpc-for-ai/pull/29) | Merged |
+| 6 | week_07-stage-6-docs | Documentation (README rewritten, results corrections) and submission | (see the PR of `week_07-stage-6-docs`) | Final submission (this PR) |
 
 ## Stage 0 output
 - Branches: `week_07` created from `origin/week_04_05` (`e4877bc`) and pushed without new commits; `week_07-stage-0-setup` from `week_07`
@@ -121,7 +121,9 @@ Status values: Not started / In progress / PR opened / Merged.
   usage.completion_tokens 64 for every request in both modes. Step log: 18 batches in each mode (32 + 4 warm-up requests), sizes strictly alternating
   1, 3, 1, 3, …; baseline prefill 61.4 ms avg, decode 72.5 ms avg (46.8–117.1, growing with the sequence); kv prefill 53.4 ms, decode 40.3 ms avg
   (38.6–42.5, flat). In the HTTP test (batch 4, ~24-token prompts) a kv decode step is about 35 ms against 38–44 ms for baseline: at these lengths
-  the step time is dominated by a per-step cost that does not depend on the sequence length
+  the step time hardly depends on the sequence length. (Stage 2 read this as a fixed per-step cost; the Stage 5 nsys profile shows that a step is
+  about 99% kernel execution time (229 of 232 ms on Qwen3-4B, launch gaps 1 ms, host 2 ms): the "fixed" part is the kernels' cost at small
+  batch and short context, not overhead around them)
 - KV cache memory, Qwen3-0.6B (28 layers, 8 KV heads, head_dim 128): 112 KiB per token slot; for batch 4 × (128 + 64) slots: 84 MiB (88,080,384 bytes)
 
 ## Stage 3 output
@@ -267,14 +269,16 @@ Status values: Not started / In progress / PR opened / Merged.
   (worst case prompt + max_tokens), so a running sequence can always get its next block
 - Stage 4: a newly admitted sequence is prefilled and then decoded in the same iteration (step 3 includes it), as instructed
 - Stage 4: requests are tokenized with `tokenizer.encode` per request; the prefill pads the admitted ones on the left (pad slots are not stored)
-- Stage 5 (human decision after the pilot): baseline runs only W1 and W2 c1 / c4; W5 uses ISL 1024 instead of 2048; W6 rates from full's W2
+- Stage 5 (approved by the user after the pilot): baseline runs only W1 and W2 c1 / c4; W5 uses ISL 1024 instead of 2048; W6 rates from full's W2
   saturation (ours 0.1–0.4 req/s), vLLM its own (10–80 req/s, 512 requests per rate)
 - Stage 5: baseline configurations above about 15 minutes run fewer requests (W1 ISL 512: 8, ISL 2048: 2, W2 c1: 8), never below 2 × concurrency
 - Stage 5: `--num-kv-blocks 6400` (56.25 GiB), about 15 GiB left for the prefill scratch buffers of a 32-request batch
 - Stage 5: the AIPerf results brought back from Modal are only the summaries (a large function result is downloaded from a CDN host that the
   session's network blocked at first)
-- Stage 6 (human decision): reorganize the Modal scripts into one Modal App with one function per job (as a classmate's `qwen3-server` app),
-  with CLAUDE.md updated and a regression run
+- Stage 6 (user decision): the Modal scripts are not merged into one Modal App; each module keeps its own `modal_jobs/modal_<module>.py`, as in
+  the professor's template
+- Stage 6: documentation only (README rewritten, `benchmark/aiperf_results.md` corrections, PROGRESS.md); no code or test changed; one final
+  regression of E / L / H in all four modes on Qwen3-0.6B
 
 ## Open items
-- Stage 6: one Modal App for all jobs (see the decision above)
+- None

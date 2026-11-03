@@ -1,386 +1,252 @@
-# Qwen3 batched inference in CUDA Tile C++
+# Qwen3 inference with KV cache, PagedAttention and continuous batching in CUDA Tile C++
 
-## 1. Overview
+## 1. Purpose
 
-This folder is an HPC course assignment: a batched inference engine for Qwen3 (target model Qwen/Qwen3-4B), written from
-scratch in CUDA Tile C++. The reference implementation is `modeling_qwen3.py` of HF transformers. The assignment asks
-for correctness only, not performance.
+This folder is the follow-up assignment of [`week_04_05`](../week_04_05): the Qwen3 inference engine written from scratch in
+CUDA Tile C++ there (every kernel our own, checked against HF transformers' `modeling_qwen3.py`) gets the three
+optimizations of an LLM serving engine:
 
-What is done:
-- Every module (Qwen3MLP, Qwen3RMSNorm, rotary embedding, fused attention, Qwen3Attention, Qwen3DecoderLayer,
-  Qwen3ForCausalLM) has a single-module test with random weights against HF, and all cases pass.
-- With the real Qwen3-0.6B and Qwen3-4B checkpoints, the logits of one forward are within the end-to-end criterion, and
-  greedy generation gives the same token ids as HF `generate(do_sample=False, use_cache=False)`.
-- A C++ tokenizer (the C API of the HF tokenizers Rust library) makes the generation program `qwen3_generate` fully
-  self-contained: no Python at run time. Its output matches HF and the Python server.
-- The performance has been measured against HF on an A100-80GB.
+1. a **KV cache** (prefill once, then decode steps that compute only the new token),
+2. **PagedAttention** (the KV cache in fixed-size blocks of a pool, a block table per sequence),
+3. **continuous batching** (iteration-level scheduling: sequences join and leave the running batch at every step),
+
+behind an OpenAI-compatible HTTP server, and measures them with [AIPerf](https://github.com/ai-dynamo/aiperf) on an H100
+against vLLM, on Qwen/Qwen3-4B (development and correctness tests first on Qwen/Qwen3-0.6B).
+
+All model computation stays in our own CUDA Tile kernels (no cuBLAS, FlashInfer, vLLM or torch ops for the model), and
+attention, paged or not, is a single fused kernel with online softmax. `week_04_05/` is unchanged; this folder started as
+a plain copy of it (see `PROGRESS.md` for the base commit and the history of every stage).
 
 ## 2. Architecture
 
-```mermaid
-flowchart TD
-    schema["schema/<br/>schema.sql + SQLAlchemy models"]
-    gen["tests/generate_#lt;module#gt;_test.py<br/>HF module, random weights (CPU)"]
-    db[("build/#lt;module#gt;_test.db")]
-    kernels["kernels/*.cuh<br/>tile kernels + call sequences"]
-    modules["modules/qwen3_#lt;module#gt;.cu<br/>extern #quot;C#quot; wrappers"]
-    so["build/libqwen3_#lt;module#gt;.so"]
-    runner["tests/run_#lt;module#gt;.py + tests/runner.py<br/>ctypes call, compare with TOL"]
-    modal["modal_jobs/modal_#lt;module#gt;.py<br/>compile + run on a Modal GPU"]
+### Four server modes
 
-    schema --> gen --> db --> runner
-    kernels --> modules --> so --> runner
-    runner --> modal
+The server (`server/http_server.py`) runs one of four modes, each adding one optimization to the previous one. All four
+generate greedily and are checked against HF in the same tests (section 4).
 
-    subgraph e2e_py["End-to-end: Python server"]
-        hf_tok["HF tokenizer (Python)"]
-        server["server/server.py<br/>Server.generate"]
-        model_lib["server/model_lib.py (ctypes)"]
-        libmodel["build/libqwen3_model.so"]
-        hf_tok --> server --> model_lib --> libmodel
-    end
+| mode | KV cache | scheduling | generation loop |
+|---|---|---|---|
+| `baseline` | none: every step reruns the full forward over prompt + generated tokens (the `week_04_05` engine, unchanged) | static batch | `Server.generate_ids` |
+| `kv` | contiguous, per batch: K and V (batch, kv_heads, max_len, head_dim) per layer, max_len = longest prompt + largest max_tokens, left padding kept and masked | static batch | `Server.generate_ids_kv` |
+| `paged` | block pool allocated once at start, only valid tokens stored, block table per sequence | static batch; finished rows leave the decode step and release their blocks at once | `Server.generate_ids_paged` |
+| `full` | the paged pool | continuous batching | `server.Scheduler` |
 
-    subgraph e2e_cpp["End-to-end: self-contained C++ engine"]
-        cpp_tok["engine/tokenizer.h<br/>tokenizers-cpp C API"]
-        generate["engine/qwen3_generate.cu<br/>build/qwen3_generate"]
-        cpp_tok --> generate
-    end
+Static batch (baseline, kv, paged): when the engine is idle it takes up to `--max-batch-size` waiting requests and runs
+them until every one has finished (each at its own `max_tokens` or eos, unless `ignore_eos`); requests that arrive in the
+meantime wait for the next batch. Every new token is streamed to its request after each step.
 
-    kernels --> libmodel
-    kernels --> generate
-```
+### Block pool, block table, admission
 
-How the kernels compose:
+- Pool: per layer one K and one V pool of shape (num_blocks, kv_heads, 64, head_dim) bf16, views of one allocation made at
+  server start (`--num-kv-blocks`). K is stored after k_norm and RoPE. A block holds 64 tokens (`KV_BLOCK = ATTN_BC`): one KV
+  tile of the attention loop is exactly one physical block, read with one tile load, so no gather is needed inside a tile.
+- Block table: one row per sequence with its physical blocks in logical order, plus the number of stored tokens
+  (`seq_lens`). Token s of a sequence (s = its position id) is at block `table[s / 64]`, offset `s % 64`. The prefill
+  allocates `ceil(prompt / 64)` blocks; a decode step that crosses a block boundary takes one more; a finished sequence
+  releases all its blocks at once.
+- Admission (paged and full): a request is admitted only if the blocks not yet reserved cover `ceil((prompt + max_tokens) /
+  64)` for it (its worst case, reserved at admission), so a running sequence always gets its next block. Requests are taken
+  in arrival order (FCFS); the first that does not fit stops the admission (head-of-line blocking); there is no preemption.
+  A request that needs more blocks than the whole pool gets HTTP 400.
+
+### The scheduling loop of the full mode
+
+`server.Scheduler.step()` is one iteration; `http_server.run_continuous` calls it in a loop, queueing the requests that
+arrived before each iteration:
+
+1. admission: waiting requests in FCFS order while fewer than `--max-batch-size` are running and the block reservation fits;
+2. prefill: the admitted requests in one left-padded batch (the paged prefill), giving each its first token;
+3. decode: every running sequence (including the ones just prefilled) one token, each at its own position and context
+   through the block tables and `seq_lens`;
+4. a sequence that reached eos or its `max_tokens` leaves at once and releases its blocks.
+
+### Kernels
 
 ```
 rmsnorm.cuh   rope.cuh   linear.cuh
       \          |          /   \
        \         |         /     mlp.cuh (gate_up_silu_kernel + linear for down_proj)
-        attention.cuh (projections, q_norm/k_norm, RoPE, fused attention, o_proj)
+        attention.cuh: launch_qkv (q/k/v_proj, q_norm/k_norm, RoPE), then one of
+          attention_kernel        (baseline: the whole sequence, causal + padding mask)
+          kv_store_kernel     +   kv_attention_kernel     (kv: contiguous cache, q_len <= kv_len)
+          paged_store_kernel  +   paged_attention_kernel  (paged / full: block table, seq_lens, causal by position id)
+        then o_proj
                  \              /
-               decoder_layer.cuh (RMSNorm, attention, add_kernel, RMSNorm, MLP, add_kernel)
+               decoder_layer.cuh: launch_decoder_layer_with (RMSNorm, attention, add, RMSNorm, MLP, add)
                          |
-                     model.cuh (embedding_kernel, decoder layers, final RMSNorm, lm_head)
+               model.cuh: launch_qwen3_model (baseline: logits of every position)
+                          launch_model_last_with -> launch_qwen3_model_kv / launch_qwen3_model_paged
+                          (one step for prefill or decode, final norm and lm_head on the last position only)
 ```
 
-All headers include `common.cuh`. Reusable kernels live in headers because CUDA Tile code cannot call into another
-compilation unit; each `modules/qwen3_<module>.cu` (and `engine/qwen3_generate.cu`) includes what it needs and keeps
-only the `extern "C"` wrapper.
+- `kv_attention_kernel` and `paged_attention_kernel` are the `week_04_05` fused attention kernel (flash attention with
+  online softmax, fp32 scores / softmax / PV, rounded to bf16 once, GQA without materializing the repeat), changed only in
+  where the keys come from: cache slots (kv) or the blocks of a block table (paged), with the query at the end of the
+  sequence (q_len = prompt length for a prefill, 1 for a decode). `attention_kernel` and every other kernel of
+  `week_04_05` (linear, rmsnorm, rope, mlp, add, embedding) are unchanged and shared by all modes.
+- The copy kernels `kv_store_kernel` / `paged_store_kernel` write the new K and V to the cache after RoPE;
+  `last_token_kernel` gathers each row's last position for lm_head.
+- `launch_decoder_layer_with` / `launch_model_last_with` take the attention / layer as a lambda, so the layer and model
+  sequences of the three KV layouts share one body (baseline keeps its exact launch order and its results bit for bit).
+- Every `extern "C"` entry point is in `modules/` (`qwen3_model`, `qwen3_model_kv`, `qwen3_model_paged` in
+  `modules/qwen3_model.cu`); `server/model_lib.py` calls them through ctypes.
 
-Key design decisions (from CLAUDE.md and PROGRESS.md):
-- Weights and activations are bf16. Kernels compute internally in fp32 (matmuls accumulate in fp32) and round once when
-  they write; tensors passed between kernels are bf16.
-- Attention is a single fused kernel (flash attention with online softmax): GQA, the causal mask generated from the
-  query/key indices inside the kernel, and the padding mask read from the 2-d `attention_mask`. Its layout is
-  (batch, seq_len, heads, head_dim), so the module needs no transpose.
-- Batches use left padding + an attention mask; position ids are built from the mask as HF generate does
-  (`cumsum - 1`, pad positions 0). Only left padding is supported.
-- No KV cache: every generation step reruns the full forward over the whole sequence and takes the argmax of the last
-  position's logits (greedy). There is no prefill / decode split.
-- Reference data is generated with HF `attn_implementation="eager"`.
+### Directory layout
 
-## 3. Repository layout
+```
+week_07/
+  kernels/        CUDA Tile kernels and call sequences (headers; tile code cannot be shared across compilation units)
+  modules/        extern "C" wrappers, one shared library per module (qwen3_<module>.cu)
+  schema/         SQLite schema and SQLAlchemy models shared by every module test
+  tests/          test generators (HF reference, random weights), runners, shared input construction, runner.py
+  server/         server.py (Server, KVBlocks, Sequence, Scheduler), model_lib.py (ctypes), http_server.py (OpenAI-compatible),
+                  test_server.py (D, E, L), test_http.py (H), test_inputs.py (prompts, NEAR_TIE, compare_generation)
+  engine/         self-contained C++ generation program and C++ tokenizer (week_04_05, baseline generation)
+  modal_jobs/     one Modal script per job (modal_<module>.py, modal_server.py, modal_http.py, modal_generate.py,
+                  modal_server_aiperf.py, modal_vllm_aiperf.py); modal_common.py (image, GPU, compile), aiperf_common.py
+                  (AIPerf install, workloads, runner)
+  benchmark/      aiperf_results.md (Stage 5 results); benchmark.py / benchmark_results.md (week_04_05)
+  docs/cutile/    CUDA Tile C++ reference material
+  build/          compiled libraries, databases, AIPerf outputs, logs (gitignored)
+  CLAUDE.md       project rules;  PROGRESS.md  stage history and decisions
+```
 
-All paths are relative to `week_04_05/`. Each Python directory also has an empty `__init__.py`, so scripts
-run as `python -m <directory>.<file>` from this folder.
+## 3. Workflow: adding a module
 
-- Root
-  - `README.md`: this file.
-  - `CLAUDE.md`: project rules for the coding agent (scope, toolchain, workflow, hard requirements, TOL rule, Git rules,
-    handoff report format).
-  - `PROGRESS.md`: stage log, important decisions and recorded results.
-  - `requirements.txt`: Python dependencies (torch, transformers, safetensors, sqlalchemy, numpy, modal).
-  - `.gitignore`: ignores `build/`, databases, compiled artifacts and weights.
-- `schema/`
-  - `schema.sql`: the single source of the schema: tables `module`, `module_arg`, `test_case` (STRICT).
-  - `db.py`: SQLAlchemy models matching `schema.sql`; `connect(path)` creates the database and enables foreign keys.
-  - `check_db.py`: minimal write/read-back check of the schema and models.
-- `kernels/`
-  - `common.cuh`: includes, `bf16`, `finish_launches()`.
-  - `linear.cuh`: `linear_kernel`, y = x Wᵀ with fp32 accumulation.
-  - `rmsnorm.cuh`: `rmsnorm_kernel` over (rows, hidden).
-  - `rope.cuh`: `rope_kernel`, rotary embedding in the (batch, seq, heads, head_dim) layout.
-  - `attention.cuh`: the fused attention kernel and the Qwen3Attention call sequence.
-  - `mlp.cuh`: `gate_up_silu_kernel` and the Qwen3MLP call sequence.
-  - `decoder_layer.cuh`: `add_kernel` (residual) and the Qwen3DecoderLayer call sequence.
-  - `model.cuh`: `embedding_kernel` and the Qwen3ForCausalLM call sequence `launch_qwen3_model`.
-- `modules/` (one shared library each, `extern "C"` entry points returning `cudaError_t`)
-  - `qwen3_mlp.cu`, `qwen3_rmsnorm.cu`, `qwen3_rope.cu`: entry points for the single modules.
-  - `qwen3_attention.cu`: `qwen3_attention_core` (fused kernel only) and `qwen3_attention` (whole module).
-  - `qwen3_decoder_layer.cu`: `qwen3_decoder_layer`.
-  - `qwen3_model.cu`: `qwen3_model`, the full forward with the layer loop in C++.
-- `tests/`
-  - `generate_mlp_test.py`, `generate_rmsnorm_test.py`, `generate_rope_test.py`, `generate_attention_test.py`,
-    `generate_decoder_layer_test.py`, `generate_model_test.py`: run the HF module with random weights on the CPU and
-    write the cases into a database.
-  - `run_mlp.py`, `run_rmsnorm.py`, `run_rope.py`, `run_attention.py`, `run_decoder_layer.py`, `run_model.py`: TOL,
-    ctypes declarations and `run_case()` for each module.
-  - `runner.py`: reads the cases, compares, prints per-case lines and the summary; `worst_ratio` error measure.
-  - `attention_inputs.py`: padding cases (`MASKS`), 2-d/4-d masks, `position_ids_for`, pad scaling.
-  - `layer_init.py`: decoder layer weight initialization (`PROJ_SCALE`, `init_decoder_layer`).
-- `modal_jobs/`
-  - `modal_common.py`: Modal image (CUDA image, pip packages, C++ tokenizer build), GPU, timeout, nvcc commands,
-    `compile_module`, `compile_program`, `run_script`, `compile_and_run`, the `week7-hf-cache` Volume.
-  - `modal_mlp.py`, `modal_rmsnorm.py`, `modal_rope.py`, `modal_attention.py`, `modal_decoder_layer.py`,
-    `modal_model.py`: compile one module and run its test on a GPU.
-  - `modal_server.py`: end-to-end server test (D, E), or `server.py` on one prompt.
-  - `modal_generate.py`: tests of the C++ programs (F, G), or `qwen3_generate` on one prompt.
-  - `modal_benchmark.py`: the benchmark on an A100-80GB.
-- `server/`
-  - `server.py`: the Python inference server (`Server`: checkpoint loading at a pinned revision, `forward`, `generate`,
-    `generate_ids`); its command line generates 32 new tokens for the given prompts.
-  - `model_lib.py`: ctypes binding of `qwen3_model.cu` (`load`, `forward`); used by `tests/run_model.py` and
-    `server/server.py` (and through `Server` by `benchmark/benchmark.py`).
-  - `test_server.py`: end-to-end tests D (logits) and E (generation) against HF.
-  - `test_inputs.py`: the 4 test prompts, `MAX_NEW_TOKENS`, the HF reference model; shared by `test_server.py` and
-    `engine/test_generate.py`.
-- `engine/`
-  - `tokenizer.h`: tokenizer loading, encode, decode on the tokenizers-cpp C API.
-  - `qwen3_generate.cu`: the self-contained generation program `qwen3_generate <model_dir> <max_new_tokens> <prompt> ...`
-    (reads config.json, generation_config.json, `*.safetensors`, tokenizer.json; prints one JSON line per prompt).
-  - `qwen3_tokenize.cpp`: small encode/decode program for test F.
-  - `test_generate.py`: tests F (tokenizer) and G (generation) against HF.
-- `benchmark/`
-  - `benchmark.py`: times one forward and generation, this implementation against HF, on Qwen/Qwen3-4B.
-  - `benchmark_results.md`: the recorded result tables.
-- `build/` (not committed): test databases, compiled `.so` files and executables.
-- `docs/cutile/`: CUDA Tile reference material (`CHEATSHEET.md`, `API_REFERENCE.md`, full official documentation in
-  `official/`, NVIDIA samples, course examples, `README.md`).
+Every module is implemented as four files around the shared schema (one schema for all modules, no table per module);
+the Qwen3MLP files of `week_04_05` are the template:
+
+1. `tests/generate_<module>_test.py`: build the HF module with random weights, store its `state_dict`, every scalar its
+   forward uses (`module_arg`) and, per case, the forward's inputs and outputs (`test_case`). HF runs with
+   `attn_implementation="eager"`. Shared input construction goes into `tests/` (`attention_inputs.py`, `layer_init.py`).
+2. `modules/qwen3_<module>.cu`: an `extern "C"` function returning `cudaError_t`; the kernels and the call sequence go in
+   `kernels/<module>.cuh` (or an existing header) so that other modules can include them. Scratch buffers are allocated by
+   the Python caller.
+3. `tests/run_<module>.py`: the TOL with its derivation, the ctypes declarations and `run_case(module_args, weights,
+   inputs)`, then `runner.run_tests`; reading the database, comparison and the pad-row policy are in `tests/runner.py`.
+4. `modal_jobs/modal_<module>.py`: define the app and call `modal_common.compile_and_run("<module>")`, which generates the
+   database in the container, compiles the module and runs the test; the exit status of `modal run` is the result.
+
+TOL: replay the cases on the CPU with the kernel's rounding points and compute an unrounded fp32 reference; report the
+worst ratios replay vs HF, HF vs fp32 and replay vs fp32 (`|a - b| / (|b| + mean|b|)`) with the case and position of each;
+TOL is a power of 2 above the worst replay vs HF ratio, after checking that replay vs fp32 is not more than 2 × HF vs fp32.
+
+The two modules added in this assignment follow it:
+
+- **KV attention** (`Qwen3Attention+cache`): `tests/generate_kv_attention_test.py` runs HF `Qwen3Attention` twice on one
+  `DynamicCache` (a first forward fills the cache, the stored second forward takes q_len new tokens) and stores the second
+  forward's inputs, the cached K/V, the attention output and the new K/V; `modules/qwen3_kv_attention.cu` wraps
+  `launch_qwen3_attention_kv`; `tests/run_kv_attention.py` copies the cached K/V into a cache with extra slots and compares the
+  output and the new cache entries; `modal_jobs/modal_kv_attention.py`. 14 cases (q_len 1 to 70, cached 7 to 250, different
+  padding per row); TOL 2^-3 (replay vs HF 2^-4.19, HF vs fp32 2^-4.26, replay vs fp32 2^-4.77).
+- **Paged attention** (`Qwen3Attention+paged`): the same cases and HF reference (`tests/kv_attention_inputs.py`, shared by
+  both generators), with the cached K/V moved into a block pool through a random block table (physical blocks in random
+  order, unused blocks, empty slots filled with large values, all stored in the database);
+  `modules/qwen3_paged_attention.cu`, `tests/run_paged_attention.py` (reads the new K/V back through the block table),
+  `modal_jobs/modal_paged_attention.py`. TOL 2^-3. On the same cases its new K/V equal the kv kernel's exactly and its output
+  differs by at most 9.8e-4, only in left-padded rows (the KV tiles group the keys differently).
 
 ## 4. Reproducing the results
 
-All commands run from `week_04_05/`. Compilation and all GPU work happen on Modal: image
-`nvidia/cuda:13.4.3-devel-ubuntu24.04` with Python 3.12 (CUDA 13.4, nvcc V13.4.92), GPU `A10` for the module and
-end-to-end tests, and `A100-80GB` for the benchmark only. The test databases are generated locally on the CPU and
-uploaded with the folder.
+Environment: all compilation and GPU work runs on Modal, GPU `H100` (sm_90), image `nvidia/cuda:13.4.3-devel-ubuntu24.04`
+with Python 3.12 (CUDA 13.4, nvcc V13.4.92), torch 2.14.1, transformers 5.20.1, FastAPI 0.146.0, uvicorn 0.54.0, AIPerf 0.13.0
+in its own venv; vLLM 0.32.0 has its own image. Checkpoints are downloaded at pinned revisions into the `week7-hf-cache`
+Volume. All commands run from `week_07/`:
 
-Environment:
-```
-pip install -r requirements.txt
-modal setup                              # log in to Modal (or set MODAL_TOKEN_ID / MODAL_TOKEN_SECRET)
-mkdir -p build                           # build/ is gitignored and missing after a fresh checkout
-python -m schema.check_db                # expected: prints "ok"
+```bash
+pip install -r requirements.txt 'modal[api-proxy-support]'
 ```
 
-Generate the test databases (local CPU):
+```bash
+modal setup
 ```
-python -m tests.generate_mlp_test build/mlp_test.db
-python -m tests.generate_rmsnorm_test build/rmsnorm_test.db
-python -m tests.generate_rope_test build/rope_test.db
-python -m tests.generate_attention_test build/attention_test.db
-python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
-python -m tests.generate_model_test build/model_test.db
+
+```bash
+mkdir -p build
 ```
-Expected: each prints `wrote ... modules ... cases to build/<module>_test.db`. `decoder_layer_test.db` is about 252 MB
-and `model_test.db` about 104 MB.
 
-Single-module tests (compile `modules/qwen3_<module>.cu` and run `tests/run_<module>.py` on an A10):
+Module tests (each generates its database in the container, compiles `modules/qwen3_<module>.cu` with
+`nvcc --enable-tile -std=c++20 -arch=sm_90 -shared -Xcompiler -fPIC -Ikernels` and runs `tests/run_<module>.py`):
+
+```bash
+for m in mlp rmsnorm rope attention decoder_layer model kv_attention paged_attention; do modal run -m modal_jobs.modal_$m; done
 ```
-modal run -m modal_jobs.modal_mlp
-modal run -m modal_jobs.modal_rmsnorm
-modal run -m modal_jobs.modal_rope
-modal run -m modal_jobs.modal_attention
-modal run -m modal_jobs.modal_decoder_layer
-modal run -m modal_jobs.modal_model
+
+Expected: every case `PASS`, a final `<class_name>: passed N / N` line per class, exit status 0.
+
+End-to-end tests against HF, per mode (`--mode baseline | kv | paged | full`):
+
+```bash
+modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B --mode full
 ```
-Expected: every case prints `PASS`, the last line is `<class_name>: passed N / N, ...` (attention prints two such lines),
-and the local exit status is 0. The numbers are in section 7.
 
-End-to-end server tests (real checkpoints, downloaded at pinned revisions into the `week7-hf-cache` Volume):
+```bash
+modal run -m modal_jobs.modal_http --model Qwen/Qwen3-0.6B --mode full
 ```
-modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B
-modal run -m modal_jobs.modal_server --model Qwen/Qwen3-4B
-modal run -m modal_jobs.modal_server --model Qwen/Qwen3-4B --prompt "北京是中国的"   # generate text for one prompt
+
+- `modal_server` runs `server/test_server.py`: D (logits of one forward: our error against HF fp32 at most 2 × that of HF
+  bf16), E (generated token ids against HF `generate(do_sample=False)`) and L (logits of every generation step, each step
+  within 2 × the HF bf16 error). In full mode E and L run on staggered arrivals (request k joins at iteration 3k) and compare
+  every request with HF on its prompt alone. Expected last line `Qwen/Qwen3-0.6B (<mode>): D PASS, E PASS, L PASS`.
+- `modal_http` starts the HTTP server (`--max-batch-size 4`, `--log-steps`) and runs `server/test_http.py` (H): streaming
+  and non-streaming requests, `ignore_eos`, different `max_tokens`, prompts that cross block boundaries, staggered
+  arrivals; every request's ids against HF on its prompt alone and its text against `decode(ids)`. Add
+  `--num-kv-blocks 4` for a small pool where requests wait for free blocks. Expected `Qwen/Qwen3-0.6B: H PASS`.
+- Generation comparisons accept a divergence only at a near tie: HF's top1 − top2 logit gap at the first divergent step
+  below `NEAR_TIE = 0.5` (`server/test_inputs.py`).
+- With `--model Qwen/Qwen3-4B` the same tests run on the 4B checkpoint.
+
+AIPerf (completions endpoint, streaming, `ignore_eos`, temperature 0, workloads W1–W6 in `modal_jobs/aiperf_common.py`;
+results to `build/aiperf/<service>-<model>/<workload>/<configuration>/`):
+
+```bash
+modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name W2
 ```
-Expected: the tests end with `Qwen/Qwen3-0.6B: D PASS, E PASS` (resp. `Qwen/Qwen3-4B: ...`) and exit status 0.
 
-Self-contained C++ programs:
+```bash
+modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --max-batch-size 32 --num-kv-blocks 6400 --workload-name W2
 ```
-modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-0.6B
-modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-4B
-modal run -m modal_jobs.modal_generate --model Qwen/Qwen3-4B --prompt "北京是中国的"
-```
-Expected: the tests end with `<model>: F PASS, G PASS` and exit status 0. With `--prompt`, `qwen3_generate` prints one
-JSON line (`prompt_ids`, `ids`, `text`); its `text` is the same as what `modal_server --prompt` prints for the same model
-and prompt.
 
-Benchmark (A100-80GB):
-```
-modal run -m modal_jobs.modal_benchmark
-```
-Expected: runs every configuration, prints two Markdown tables, exit status 0. Timings vary from run to run; the
-recorded tables are in `benchmark/benchmark_results.md`.
+- `--workload-name W1 … W5`; W6 also takes `--rates` (ours `0.1,0.2,0.3,0.4`, vLLM `10,20,40,80 --requests 512`);
+  `--only <configuration>`, `--requests <n>` and `--repeat <n>` select, shorten or repeat configurations (baseline was run
+  with `--only` / `--requests` on W1 and W2 c1 / c4 only, see `benchmark/aiperf_results.md`).
+- vLLM runs as `vllm serve Qwen/Qwen3-4B --port 8000 --dtype bfloat16 --max-model-len 4096 --seed 0 --no-enable-prefix-caching`.
+- Without `--workload-name` both scripts run the Qwen3-0.6B smoke workload of Stages 0–4 (ISL 128, OSL 64, concurrency 4).
 
-## 5. Testing methodology
+## 5. Results
 
-What a case stores. The schema has three tables: `module` (class name and the weights as a safetensors blob),
-`module_arg` (every scalar the computation uses, one per row, including values HF would take from defaults, e.g.
-`rms_norm_eps`, `rope_theta`, `head_dim`, `hidden_act`), and `test_case` (the forward's tensor inputs and the expected
-outputs, both safetensors). dtypes and shapes come from the tensors themselves. This is enough to redo the same
-computation on the CUDA side without HF: the weights, the configuration scalars and the inputs fully determine the
-output. Several cases share one `module` row and so one copy of its weights. The tolerance, the device,
-`attn_implementation="eager"` and which outputs are compared are fixed runner policies, not stored.
+Qwen3-4B on one H100 (full tables, nsys and step-log breakdown and analysis in
+[`benchmark/aiperf_results.md`](benchmark/aiperf_results.md)):
 
-Comparison. `tests/runner.py` checks the shape first, then requires
-`|actual - expected| <= TOL * (|expected| + mean|expected|)` for every element. For cases with an `attention_mask`, pad
-rows follow a policy chosen by class name: the attention classes must output 0 in pad query rows; for
-Qwen3DecoderLayer and Qwen3ForCausalLM pad rows are not compared but must be finite (a NaN there would leak into later
-layers through 0 × NaN).
-
-How TOL is chosen. Each module's cases are replayed on the CPU with the kernel's numerics (fp32 inside a kernel, bf16
-between kernels), and the worst ratio `|replay - HF| / (|HF| + mean|HF|)` gives the TOL, taken as a power of 2 with
-margin. From Stage 6 the replay also computes an fp32 reference without intermediate rounding, and three worst ratios
-are reported: replay vs HF, HF vs fp32, replay vs fp32. If replay vs fp32 is more than 2 times HF vs fp32, the cause is
-found before TOL is set. The ratios, and checks that deliberately wrong implementations fail by a wide margin, are
-recorded in PROGRESS.md.
-
-Weights. Single-module tests use random weights (with randn norm weights instead of all ones, and scaled projections
-in the decoder layer and model tests so that sublayer errors are not hidden by the residual). End-to-end tests use the
-real checkpoints, first Qwen/Qwen3-0.6B, then Qwen/Qwen3-4B, and compare against HF at run time (nothing is stored):
-- D, logits of one forward on a left-padded batch of 4 prompts: worst ratio of this implementation vs HF fp32 must be at
-  most 2 times that of HF bf16 vs HF fp32 (valid rows only).
-- E, generation: the token ids of every sequence, up to and including its first eos, must equal those of HF bf16
-  `generate(do_sample=False, use_cache=False)`.
-
-The C++ programs have two more tests: F, the C++ tokenizer's encode and decode against the HF tokenizer on 13 texts;
-G, `qwen3_generate` on the same 4 prompts against HF generate (prompt ids, new token ids and text).
-
-Regenerating the databases. The HF expected outputs generated on the CPU are not guaranteed to be bitwise identical
-across machines: inputs and weights are byte-identical, but a few elements may differ by 1 bf16 ulp. After
-regenerating, the last digit of the max absolute error may change (Stage 8 saw 2.500 → 2.625 for `model_test.db`).
-Regression comparisons should use the same database; pass/fail is decided by TOL.
-
-## 6. Workflow guide: adding a module
-
-The schema comes first. All modules share one schema (`schema/schema.sql`) and one set of SQLAlchemy models
-(`schema/db.py`); no module gets its own table. The schema decouples test generation from the implementation: the
-generator only needs HF, and the CUDA side only needs what the database stores.
-
-A new module, say `<module>` for some `nn.Module`, takes four files, following the Qwen3MLP files as the template:
-1. `tests/generate_<module>_test.py`: build the HF module with random weights, store its `state_dict` as the weights,
-   every scalar its forward uses as `module_arg` rows, and for each input the forward's tensor arguments and outputs as
-   a `test_case`. Run HF on the CPU with `attn_implementation="eager"` where it applies. Reuse
-   `tests/attention_inputs.py` for padded inputs and `tests/layer_init.py` for decoder-layer weights.
-2. `modules/qwen3_<module>.cu`: an `extern "C"` function returning `cudaError_t`. Put the kernels and the call sequence
-   in `kernels/<module>.cuh` so that later modules can include them (tile code cannot be shared across compilation
-   units); reuse the existing headers (`linear.cuh`, `rmsnorm.cuh`, `rope.cuh`, `attention.cuh`, `mlp.cuh`,
-   `decoder_layer.cuh`). Scratch buffers are allocated by the Python caller.
-3. `tests/run_<module>.py`: only the TOL with a comment on how it was derived, the ctypes declarations and
-   `run_case(module_args, weights, inputs)`; then `sys.exit(0 if run_tests(db, class_name, run_case, TOL) else 1)`.
-   Reading the database, comparison, pad-row policy and the summary are already in `tests/runner.py`.
-4. `modal_jobs/modal_<module>.py`: define the app and call `compile_and_run("<module>")`; the image, GPU, nvcc command
-   and paths are in `modal_jobs/modal_common.py`.
-
-Then generate the database (`python -m tests.generate_<module>_test build/<module>_test.db`) and run
-`modal run -m modal_jobs.modal_<module>`.
-
-TOL. Derive it as in section 5: CPU replay of the kernel's numerics plus the unrounded fp32 reference, the three worst
-ratios with the case and position where they occur, TOL from replay vs HF. Record the ratios in the handoff report and
-PROGRESS.md; analysis scripts are not committed.
-
-Branches and PRs. The main branch of the assignment is `week_04_05`. Each stage branches from its latest
-state as `week_04_05-stage-<N>-<name>` and opens a PR with base `week_04_05`; nothing is pushed directly to it.
-Databases, compiled artifacts and weights are never committed.
-
-## 7. Results
-
-Single-module tests (Modal A10, 2026-10-19, last rerun in Stage 11). The TOL applies to
-`|actual - expected| / (|expected| + mean|expected|)` (`runner.worst_ratio`). "Worst ratio (CPU replay vs HF)" is the
-worst value of that ratio between the CPU replay of the kernel's numerics and HF, the number from which TOL was
-derived. The GPU test passes a case when the ratio is ≤ TOL for every element, and every case passes; the runner does
-not print the ratio on the GPU (RoPE was measured once on the GPU and matched the CPU replay). Max abs error is for
-reference only and is not compared with TOL directly: for example logits have large magnitudes, so the max absolute
-error can exceed TOL while the ratio stays within TOL. The worst-case analysis behind each TOL is in PROGRESS.md.
-
-| Module / class_name | Cases | Passed | Worst ratio (CPU replay vs HF) | Max abs error | TOL |
+| | baseline | kv | paged | full | vLLM |
 |---|---|---|---|---|---|
-| Qwen3MLP | 16 | 16 | ≈ 2^-5.5 | 3.906e-3 | 2^-5 |
-| Qwen3RMSNorm | 22 | 22 | 2^-7.11 | 6.250e-2 | 2^-6 |
-| Qwen3RotaryEmbedding | 8 | 8 | 2^-6.24 | 3.125e-2 | 2^-5 |
-| eager_attention_forward (fused kernel) | 15 | 15 | 2^-3.58 | 1.953e-2 | 2^-3 |
-| Qwen3Attention | 10 | 10 | 2^-3.08 | 9.766e-3 | 2^-2 |
-| Qwen3DecoderLayer | 15 | 15 | 2^-4.41 | 1.250e-1 | 2^-3 |
-| Qwen3ForCausalLM | 10 | 10 | 2^-3.10 | 2.625 | 2^-2 |
+| W1 single request, ISL 512: TTFT / ITL (ms) | 563 / 665 | 528 / 133 | 527 / 132 | 525 / 132 | 16 / 4.3 |
+| W2 c4: output tok/s | 1.6 | 12.4 | 13.0 | 20.8 | 1017 |
+| W2 c32: output tok/s / ITL (ms) | not run | 34.9 / 634 | 35.9 / 621 | 41.2 / 655 | 5103 / 5.0 |
+| W4 (OSL 256 ± 128, c8): TTFT avg (s) / output tok/s | not run | 60.9 / 14.8 | 43.8 / 18.9 | 1.4 / 27.3 | 0.04 / 1429 |
+| W4 KV memory utilization (avg) | | 0.54 | 0.95 | 0.95 | |
 
-End-to-end (Modal A10):
+- KV cache: decode no longer recomputes the sequence; ITL 5× lower at ISL 512 and 18.7× lower at ISL 2048.
+- PagedAttention: KV memory utilization 0.54 → 0.95 when output lengths differ (about 1.75× more sequences in the same
+  memory); the pool was never the limit at batch size 32, so this does not show as throughput by itself.
+- Continuous batching: TTFT an order of magnitude lower where requests wait for a batch; throughput +15% to +60%.
+- Against vLLM: 38× (c1) to 124× (c32) lower output throughput; full saturates near 0.29 req/s, vLLM between 40 and
+  80 req/s. nsys: 99% of a decode step is kernel execution (decode attention 44%, linear 41%, gate_up 14%), not launch
+  or Python overhead — the kernels written for correctness in `week_04_05` are the bottleneck.
 
-| Model | D: ours vs fp32 | D: HF bf16 vs fp32 | D ratio (limit 2) | E: generation vs HF | F: tokenizer | G: C++ generation vs HF |
-|---|---|---|---|---|---|---|
-| Qwen3-0.6B | 3.180e-1 | 2.639e-1 | 1.205 | 4 / 4 | 13 / 13 | 4 / 4 |
-| Qwen3-4B | 1.846e-1 | 2.212e-1 | 0.835 | 4 / 4 | 13 / 13 | 4 / 4 |
+Correctness (H100): every module test passes; in all four modes D, E, L and H pass on Qwen3-0.6B; on Qwen3-4B D, E and L
+pass in kv, paged and full, and D and E in baseline (E with the near-tie rule; the divergences are at HF top1 − top2 gaps of
+0 or 0.125).
 
-In E and G the chat prompt reaches eos at step 2 (0.6B) and step 3 (4B); the other three prompts generate all 32 steps.
-With `--prompt "北京是中国的"`, `qwen3_generate` and `server.py` produce the same text for both models.
+## 6. Known limitations
 
-Performance (from `benchmark/benchmark_results.md`): NVIDIA A100-SXM4-80GB, Qwen/Qwen3-4B, bf16, HF loaded with
-defaults (`attn_implementation` `sdpa`). Inputs are random token ids without padding. Every configuration is run once to
-warm up, then timed 3 times with a device synchronization before and after; the median is reported. The timing of this
-implementation includes copying the inputs to the GPU and allocating the scratch buffers inside `Server.forward` (as in
-every generation step); HF's inputs are already on the GPU and `model(input_ids)` uses its defaults (`use_cache=True`).
-Both compute the logits of all positions.
-
-One forward:
-
-| batch | seq_len | ours (ms) | HF (ms) | ours / HF |
-|---|---|---|---|---|
-| 1 | 128 | 207.2 | 45.4 | 4.56 |
-| 1 | 512 | 729.9 | 45.7 | 15.96 |
-| 1 | 2048 | 4287.5 | 116.7 | 36.75 |
-| 4 | 128 | 602.5 | 47.5 | 12.69 |
-| 4 | 512 | 2518.7 | 110.6 | 22.76 |
-| 4 | 2048 | 18968.9 | 428.2 | 44.30 |
-| 16 | 128 | 2077.7 | 109.6 | 18.95 |
-| 16 | 512 | 11955.6 | 410.3 | 29.14 |
-| 16 | 2048 | 75796.0 | 1667.7 | 45.45 |
-
-Generation of 32 new tokens from a 128-token prompt, eos disabled on both sides, no KV cache on either side
-(this implementation `Server.generate_ids`, HF `generate(do_sample=False, use_cache=False)`); tokens/s = batch × 32 /
-total time:
-
-| batch | ours total (s) | ours tokens/s | HF total (s) | HF tokens/s | ours / HF (time) |
-|---|---|---|---|---|---|
-| 1 | 7.48 | 4.3 | 1.38 | 23.2 | 5.41 |
-| 4 | 23.16 | 5.5 | 1.37 | 93.4 | 16.91 |
-| 16 | 81.95 | 6.2 | 3.74 | 137.0 | 21.93 |
-
-## 8. Known limitations
-
-- No KV cache: every generation step recomputes the full sequence (a deliberate choice for this assignment).
-- No performance optimization: one forward is 4.56× to 45.45× slower than HF, and generation 5.41× to 21.93× slower
-  (`benchmark/benchmark_results.md`).
-- At batch 16 × seq_len 2048 the number of logits elements exceeds 2^31: logits have shape [batch, seq_len, vocab], and
-  Qwen3's `vocab_size` is 151936 (`config.json` of both pinned checkpoints, read by `server.py` and `qwen3_generate`), so
-  16 × 2048 × 151936 = 4,978,638,848 > 2^31 = 2,147,483,648. Numerical correctness at that shape has not been verified
-  (the benchmark only times it).
-- The HF expected outputs regenerated on the CPU may differ by 1 bf16 ulp between machines (section 5).
-- Only left padding is supported.
-- Fixed model assumptions: all layers use global attention (no sliding window), no attention bias, default RoPE only
-  (no `rope_scaling`).
-- A wrong implementation that uses position ids 0..L-1 under left padding cannot be detected by the tests: under RoPE it
-  is mathematically equivalent to the correct one and differs only in rounding.
-- Some CUDA Tile patterns marked ⚠ in `docs/cutile/CHEATSHEET.md` remain unconfirmed (bf16 loads, `transpose`, mma
-  and stores were verified in Stage 2).
-
-## 9. Development process
-
-The project followed the workflow of the professor's document and was developed with Claude Code in stages. Each stage
-had its own branch and PR against the main branch `week_04_05` (renamed in Stage 13), and each PR was reviewed and merged by a person.
-`CLAUDE.md` holds the project rules for the agent (workflow, hard requirements, TOL rule, Git rules, handoff report
-format); `PROGRESS.md` is the stage log with the important decisions and recorded results.
-
-| Stage | Name | PR |
-|---|---|---|
-| 0 | Setup: CUDA Tile reference material, project skeleton | [#5](https://github.com/sunnypeony/neu-hpc-for-ai/pull/5) |
-| 1 | Schema | [#7](https://github.com/sunnypeony/neu-hpc-for-ai/pull/7) |
-| 2 | Toolchain smoke test, Qwen3MLP (smoke test removed in Stage 12) | [#8](https://github.com/sunnypeony/neu-hpc-for-ai/pull/8) |
-| 3 | Qwen3RMSNorm | [#9](https://github.com/sunnypeony/neu-hpc-for-ai/pull/9) |
-| 4 | Rotary embedding | [#10](https://github.com/sunnypeony/neu-hpc-for-ai/pull/10) |
-| 5 | Fused attention, Qwen3Attention | [#11](https://github.com/sunnypeony/neu-hpc-for-ai/pull/11) |
-| 6 | Qwen3DecoderLayer | [#12](https://github.com/sunnypeony/neu-hpc-for-ai/pull/12) |
-| 7 | Qwen3ForCausalLM | [#13](https://github.com/sunnypeony/neu-hpc-for-ai/pull/13) |
-| 8 | Inference server, generation | [#14](https://github.com/sunnypeony/neu-hpc-for-ai/pull/14) |
-| 9 | C++ tokenizer, self-contained generation program | [#15](https://github.com/sunnypeony/neu-hpc-for-ai/pull/15) |
-| 10 | Benchmark | [#16](https://github.com/sunnypeony/neu-hpc-for-ai/pull/16) |
-| 11 | Directory restructure | [#17](https://github.com/sunnypeony/neu-hpc-for-ai/pull/17) |
-| 12 | Documentation | [#18](https://github.com/sunnypeony/neu-hpc-for-ai/pull/18) |
-| 13 | Rename folder and branch to `week_04_05` | [#20](https://github.com/sunnypeony/neu-hpc-for-ai/pull/20) |
+- No preemption: admission reserves every request's worst case (prompt + max_tokens) of blocks.
+- FCFS with head-of-line blocking: a request that does not fit stops the admission of the requests behind it.
+- The prefill keeps the queries left-padded to the longest prompt of the batch (pad slots are not stored, but computed).
+- Prefill and decode are two separate forwards in a full-mode iteration (no chunked prefill, no mixing); a large prefill
+  stalls the decoding sequences for its duration.
+- Baseline was not measured at high concurrency or with long sequences (W2 c8–c32, W3–W6): a baseline step recomputes the
+  whole sequence (113 s for 32 × 2048 tokens on Qwen3-4B).
+- The kernels are far from the hardware's limits (section 5); improving them is outside the three optimizations of this
+  assignment (directions in `benchmark/aiperf_results.md`).
+- Greedy decoding only; one prompt string per request; only the completions fields that AIPerf uses.

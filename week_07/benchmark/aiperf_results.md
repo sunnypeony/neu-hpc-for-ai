@@ -93,6 +93,9 @@ Run-to-run variation, W2 c8 repeated 3 times in one container: vLLM output throu
 (1.1% spread), ITL 4.6 / 4.5 / 4.5 ms, TTFT avg 74.4 / 70.4 / 71.5 ms (5.7%); full 29.4 / 29.4 / 29.5 tok/s (0.3%), ITL
 247.9 / 247.9 / 247.1 ms, TTFT avg 3360 / 3358 / 3339 ms (0.6%). Between containers the spread is larger: vLLM's c8 in the
 W2 sweep (another container) reached 1875.2 tok/s, about 20% above the repeats; full's sweep c8 29.2 tok/s (0.7% below).
+Every configuration was measured once, in one container per service and workload, so differences of a few percent
+between services or modes (and up to about 20% for vLLM) are not significant; only the larger differences discussed below
+are.
 
 ### W3 prefill-heavy against decode-heavy
 
@@ -227,12 +230,16 @@ mode (c4–c32), 0.47–2.39 ms in kv, 0.66–2.46 ms in paged, 1.55 ms in basel
   from 1517 to 160 ms at c4 (W2); output throughput at c4 1.6 → 12.4 tok/s (7.8×). TTFT is unchanged (W1 ISL 512: 563 →
   528 ms), since the prefill is the same computation. Cause: a decode step runs one token per row instead of the whole
   sequence, so its cost no longer grows with the sequence (baseline: the full forward over 512 + t tokens).
-- kv → paged (block pool): per-token latency is the same within a few percent (W1 132.6 / 132.3 ms; W2 c32 634 / 621 ms);
-  KV memory utilization goes from 0.900 to 0.973 average in W5 and from 0.538 to 0.955 in W4. Throughput improves where
-  lengths differ: W4 14.8 → 18.9 tok/s (+28%), W3 decode-heavy 24.6 → 33.2 (+35%), and TTFT there drops (W3 64.5 → 15.2 s
-  avg). Cause of the throughput part: the paged decode step runs only the rows still generating (Stage 3), so a batch whose
-  rows finish at different times gets cheaper steps, while kv keeps computing the finished rows until the batch ends. The
-  memory part does not raise throughput here because the batch size (32), not the KV memory, was the limit.
+- kv → paged (block pool): per-token latency is the same within a few percent (W1 132.6 / 132.3 ms; W2 c32 634 / 621 ms).
+  - The gain of paging itself is memory: KV memory utilization goes from 0.538 to 0.955 average in W4 (and from 0.900 to
+    0.973 in W5, whose lengths are all equal). With the same KV memory, paged could therefore hold about 1.75× as many
+    sequences (0.955 / 0.538 ≈ 1.78). This does not show as throughput here: with `--max-batch-size 32` at most 640 of the
+    6400 blocks were ever in use, so the batch size, not the KV memory, was the limit, and the memory saved was never
+    needed.
+  - The throughput gains where lengths differ — W4 14.8 → 18.9 tok/s (+28%), W3 decode-heavy 24.6 → 33.2 (+35%), with TTFT
+    there dropping (W3 64.5 → 15.2 s avg) — come mainly from a scheduling detail of the paged mode, not from paging: its
+    decode step runs only the rows still generating (Stage 3), so a static batch whose rows finish at different times gets
+    cheaper steps, while kv keeps computing the finished rows until the batch ends.
 - paged → full (continuous batching): TTFT drops by an order of magnitude where requests wait for a batch: W2 c4 19.0 →
   1.7 s, c8 20.9 → 3.4 s, W4 43.8 → 1.4 s, W6 at 0.2 req/s p50 15.2 → 0.66 s; throughput W2 c4 13.0 → 20.8 tok/s (+60%),
   c32 35.9 → 41.2 (+15%), W4 18.9 → 27.3 (+44%), W6 saturation about 0.25 → 0.29 req/s. Cause: the decode batch stays full
@@ -241,10 +248,33 @@ mode (c4–c32), 0.47–2.39 ms in kv, 0.66–2.46 ms in paged, 1.55 ms in basel
   req/s 327 → 488 ms) because the steps carry more sequences and every admitted prefill (2–8 s here) stalls the decoding
   sequences for that iteration.
 
+## Bottlenecks and directions for improvement (not implemented)
+
+The nsys profile puts 99% of a decode step in three kernels. The changes below follow from it; they are outside the three
+optimizations of this assignment (KV cache, PagedAttention, continuous batching) and were not implemented.
+
+- Decode attention (`paged_attention_kernel`, 44% of a decode step, 3.5 ms per layer at 8 sequences): a decode query is
+  processed with the prefill kernel's 64-row query tile, of which 1 row is valid, and one block (one CTA) handles one
+  (head, sequence) pair over all its KV blocks. Directions: a decode variant whose query tile holds the q heads of one
+  GQA group (4 for Qwen3-4B) instead of 64 positions, so the K/V tile loaded for a KV head serves all its query heads at
+  once; and splitting the KV range of long sequences over several CTAs with a final reduction of the partial softmax
+  results (split-KV / flash-decoding), so that a small batch still fills the 132 SMs.
+- Linear layers in decode (`linear_kernel`, 41%, and `gate_up_silu_kernel`, 14%): with 8 input rows the 32 × 64 output tiles
+  use 8 of 32 MMA rows and the grid has only ceil(n / 64) CTAs (64 for q_proj), each streaming its weight columns along K.
+  Decode is memory-bound (8 GB of weights per step, about 2.4 ms at 3.35 TB/s against 117 ms measured at one sequence):
+  directions are a decode tile with few rows and many output columns, more CTAs per weight matrix (split-K with a
+  reduction) so that the whole GPU streams the weights, and wider loads.
+- Prefill (compute-bound, roughly 5 TFLOP/s, under 1% of the H100's bf16 peak): larger output tiles (e.g. 128 × 128) with
+  a deeper K pipeline, so that the tensor cores are fed; and a chunked prefill mixed with decodes in one forward, which
+  would also remove the decode stalls that every admitted prefill causes in full mode.
+
 ## Measurement conditions
 
 - vLLM runs with prefix caching disabled (`--no-enable-prefix-caching`; AIPerf's synthetic prompts share prefixes), other
   settings default (chunked prefill and CUDA graphs on, its own memory utilization 0.9).
+- Baseline was measured only on W1 and W2 c1 / c4, with fewer requests on its long configurations (W1 ISL 512: 8, ISL
+  2048: 2, W2 c1: 8): its decode step recomputes the whole sequence (17.8 s for 32 × 512 tokens, 113 s for 32 × 2048 on
+  Qwen3-4B), so W2 c8–c32, W3, W4, W5 and W6 would take many hours each (approved by the user before the runs).
 - Our scheduling is FCFS with head-of-line blocking (a request that does not fit stops the admission of those behind it),
   with no preemption; prefills are not chunked and are not mixed with decodes in one forward.
 - AIPerf's output sequence length counts tokens by re-tokenizing the returned text; the server's `usage.completion_tokens`
