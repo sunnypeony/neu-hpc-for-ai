@@ -7,6 +7,8 @@ Run from final/:
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-0.6B --mode baseline [--log-steps]       # smoke workload
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name W2 \\
         --max-batch-size 32 --num-kv-blocks 6000 [--only c8] [--requests 16] [--repeat 3] [--rates 0.5,1,2 for W6]
+    modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name long128k \
+        --max-batch-size 1 --num-kv-blocks 2100 --requests 1 --warmup 0 --timeout 3600   # weekly long-context measurement
 """
 import subprocess
 
@@ -36,7 +38,8 @@ def run(model, mode, log_steps, max_batch_size, num_kv_blocks, configs):
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline", log_steps: bool = False, workload_name: str = "smoke",
          max_batch_size: int = CONCURRENCY, num_kv_blocks: int = 0, only: str = "", requests: int = 0, repeat: int = 1,
-         rates: str = ""):
-    configs = workload(workload_name, rates, only, requests, repeat)
-    results = run.remote(model, mode, log_steps, max_batch_size, num_kv_blocks, configs)
+         rates: str = "", warmup: int = -1, timeout: int = WORKLOAD_TIMEOUT):
+    configs = workload(workload_name, rates, only, requests, repeat, warmup)
+    # timeout: the Modal timeout of this run in seconds (the weekly long-context run is capped at 1 hour).
+    results = run.with_options(timeout=timeout).remote(model, mode, log_steps, max_batch_size, num_kv_blocks, configs)
     raise SystemExit(save(results, f"ours-{mode}-{model.split('/')[-1]}/{workload_name}"))
