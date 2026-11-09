@@ -52,7 +52,11 @@ def run(model, configs, max_model_len, yarn, allow_long):
     print(" ".join(command), flush=True)
     with open(SERVER_LOG, "w") as log:
         server = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
-        wait_ready(server)
+        try:
+            wait_ready(server)
+        finally:
+            # vLLM's startup log (configuration, max_model_len, RoPE scaling, or why it exited).
+            print(open(SERVER_LOG).read(), flush=True)
         hf_cache.commit()
         results = run_configs(model, configs)
         server.terminate()
