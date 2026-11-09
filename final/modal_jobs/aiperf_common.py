@@ -76,7 +76,9 @@ def aiperf_command(model, c, artifact_dir):
             "--synthetic-input-tokens-mean", str(c["isl"]), "--synthetic-input-tokens-stddev", "0",
             "--output-tokens-mean", str(c["osl"]), "--output-tokens-stddev", str(c["osl_std"]),
             "--extra-inputs", '{"ignore_eos": true, "temperature": 0}',
-            *load, "--request-count", str(c["requests"]), "--warmup-request-count", str(c["warmup"]),
+            # AIPerf rejects --warmup-request-count 0; without the flag it runs no warm-up phase.
+            *load, "--request-count", str(c["requests"]),
+            *(["--warmup-request-count", str(c["warmup"])] if c["warmup"] else []),
             "--random-seed", "0", "--request-timeout-seconds", str(WORKLOAD_TIMEOUT),
             "--ui-type", "simple", "--artifact-dir", artifact_dir]
 
