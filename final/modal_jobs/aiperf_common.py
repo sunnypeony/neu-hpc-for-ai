@@ -23,12 +23,13 @@ WORKLOAD_TIMEOUT = 8 * 3600
 KEPT_FILES = ["profile_export_aiperf.json", "profile_export_aiperf.csv"]
 
 
-def config(name, isl, osl, concurrency=None, rate=None, osl_std=0, requests=None):
+def config(name, isl, osl, concurrency=None, rate=None, osl_std=0, requests=None, warmup=None):
     """One AIPerf configuration: input / output lengths (output stddev for W4), a fixed concurrency or a Poisson request
-    rate. Requests: at least 4 x concurrency and 32 (64 for a rate); warm-up: max(4, concurrency) requests."""
+    rate. Requests: at least 4 x concurrency and 32 (64 for a rate); warm-up: max(4, concurrency) requests unless given."""
     load = concurrency if concurrency else 0
     return {"name": name, "isl": isl, "osl": osl, "osl_std": osl_std, "concurrency": concurrency, "rate": rate,
-            "requests": requests or (max(32, 4 * load) if concurrency else 64), "warmup": max(4, load)}
+            "requests": requests or (max(32, 4 * load) if concurrency else 64),
+            "warmup": max(4, load) if warmup is None else warmup}
 
 
 # Stage 5 workloads (W6 takes its rates at run time, see workload()).
@@ -46,17 +47,21 @@ WORKLOADS = {
     # W5 long sequences at high concurrency: KV memory utilization (ISL 1024 instead of 2048: the 32 x 2048 prefill of our
     # server takes about 108 s on Qwen3-4B, human decision in Stage 5).
     "W5": [config("isl1024-osl256-c32", 1024, 256, concurrency=32)],
+    # Weekly long-context measurement of the final project (CLAUDE.md): one 131072-token sequence, 256 output tokens.
+    "long128k": [config("isl131072-osl256", 131072, 256, concurrency=1, requests=3, warmup=1)],
 }
 
 
-def workload(name, rates="", only="", requests=0, repeat=1):
+def workload(name, rates="", only="", requests=0, repeat=1, warmup=-1):
     """The configurations of a workload: W6 is ISL 512 / OSL 128 at the Poisson request rates of rates ("0.5,1,2");
-    only keeps one configuration by name; requests overrides its request count; repeat runs each configuration that
-    many times (names get -r<i>)."""
+    only keeps one configuration by name; requests overrides its request count, warmup (if >= 0) its warm-up count;
+    repeat runs each configuration that many times (names get -r<i>)."""
     configs = [config(f"rate{r}", 512, 128, rate=float(r)) for r in rates.split(",")] if name == "W6" else WORKLOADS[name]
     configs = [c for c in configs if not only or c["name"] == only]
     if requests:
         configs = [c | {"requests": requests} for c in configs]
+    if warmup >= 0:
+        configs = [c | {"warmup": warmup} for c in configs]
     if repeat > 1:
         configs = [c | {"name": f"{c['name']}-r{i}"} for c in configs for i in range(1, repeat + 1)]
     return configs

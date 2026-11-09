@@ -1,14 +1,14 @@
 """Compile modules/qwen3_model.cu and run benchmark/benchmark.py (Qwen/Qwen3-4B, this implementation against HF) on a
-Modal GPU (modal_common.GPU, H100: the sm_90 binaries do not run on the A100-80GB that week_04_05 used).
+Modal GPU (modal_common.GPU, H200: the sm_90 binaries do not run on the A100-80GB that week_04_05 used).
 
-Run from week_07/:
+Run from final/:
     modal run -m modal_jobs.modal_benchmark
 """
 import modal
 
 from modal_jobs.modal_common import GPU, HF_HOME, TIMEOUT, compile_module, hf_cache, image, run_script
 
-app = modal.App("week07-qwen3-benchmark", image=image)
+app = modal.App("final-qwen3-benchmark", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT, volumes={HF_HOME: hf_cache})

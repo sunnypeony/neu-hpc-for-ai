@@ -9,7 +9,7 @@ max_blocks) int32 (-1 past a row's blocks); seq_lens (batch,) int32, valid token
 k_pool, v_pool (num_blocks, kv_heads, KV_BLOCK, head_dim). Stored outputs: "0", "key", "value" as in
 generate_kv_attention_test.py.
 
-Usage (from week_07/): python -m tests.generate_paged_attention_test build/paged_attention_test.db
+Usage (from final/): python -m tests.generate_paged_attention_test build/paged_attention_test.db
 """
 import sys
 

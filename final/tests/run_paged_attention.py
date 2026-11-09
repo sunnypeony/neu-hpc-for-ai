@@ -2,7 +2,7 @@
 compare the attention output and the new K/V written to the pool (read back through the block table) with the stored
 outputs.
 
-Usage (from week_07/): python -m tests.run_paged_attention build/paged_attention_test.db build/libqwen3_paged_attention.so
+Usage (from final/): python -m tests.run_paged_attention build/paged_attention_test.db build/libqwen3_paged_attention.so
 """
 import ctypes
 import sys

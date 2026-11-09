@@ -5,7 +5,7 @@ the stored second forward takes q_len new tokens. Stored inputs: the second forw
 (batch, kv_heads, cached_len, head_dim). Stored outputs: the attention output "0" and the new K/V written to the cache,
 "key" / "value" (batch, kv_heads, q_len, head_dim). Random bf16 weights.
 
-Usage (from week_07/): python -m tests.generate_kv_attention_test build/kv_attention_test.db
+Usage (from final/): python -m tests.generate_kv_attention_test build/kv_attention_test.db
 """
 import sys
 

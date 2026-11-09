@@ -1,6 +1,6 @@
 """Run the CUDA Tile Qwen3DecoderLayer on every Qwen3DecoderLayer test case in the database and compare with the stored outputs.
 
-Usage (from week_07/): python -m tests.run_decoder_layer build/decoder_layer_test.db build/libqwen3_decoder_layer.so
+Usage (from final/): python -m tests.run_decoder_layer build/decoder_layer_test.db build/libqwen3_decoder_layer.so
 """
 import ctypes
 import sys

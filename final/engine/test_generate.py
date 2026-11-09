@@ -6,7 +6,7 @@ G. generation: qwen3_generate on the 4 test prompts in one batched run, against 
    ids and either the same new token ids up to and including its first eos and the same text, or new token ids that first
    diverge at a step where HF's top1 - top2 logit gap is below test_inputs.NEAR_TIE (compared only up to that step).
 
-Usage (from week_07/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
+Usage (from final/): python -m engine.test_generate build/qwen3_generate build/qwen3_tokenize Qwen/Qwen3-0.6B
 """
 import json
 import subprocess

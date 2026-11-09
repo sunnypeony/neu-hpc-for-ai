@@ -5,7 +5,7 @@ tokenizer, generate greedily, decode to text. Two generation loops over the same
   paged (generate_ids_paged): the same with the KV cache in blocks of a pool allocated once (KVBlocks);
   full (Scheduler): continuous batching on the paged cache, sequences join and leave the running batch at every iteration.
 
-Usage (from week_07/): python -m server.server build/libqwen3_model.so Qwen/Qwen3-0.6B "prompt" ["prompt" ...]
+Usage (from final/): python -m server.server build/libqwen3_model.so Qwen/Qwen3-0.6B "prompt" ["prompt" ...]
 """
 import collections
 import json

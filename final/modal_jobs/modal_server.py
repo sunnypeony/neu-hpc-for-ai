@@ -1,7 +1,7 @@
 """Compile modules/qwen3_model.cu on a Modal GPU and run server/test_server.py, or server/server.py on one prompt, with a
-real checkpoint (cached in the week7-hf-cache Modal Volume).
+real checkpoint (cached in the final-hf-cache Modal Volume).
 
-Run from week_07/:
+Run from final/:
     modal run -m modal_jobs.modal_server --model Qwen/Qwen3-0.6B [--mode kv]          # tests D, E, L; exit status is the result
     modal run -m modal_jobs.modal_server --model Qwen/Qwen3-4B --prompt "北京是中国的"   # generate text for one prompt
 """
@@ -9,7 +9,7 @@ import modal
 
 from modal_jobs.modal_common import GPU, HF_HOME, TIMEOUT, compile_module, hf_cache, image, run_script
 
-app = modal.App("week07-qwen3-server", image=image)
+app = modal.App("final-qwen3-server", image=image)
 
 
 @app.function(gpu=GPU, timeout=TIMEOUT, volumes={HF_HOME: hf_cache})

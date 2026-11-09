@@ -1,7 +1,7 @@
 """Run the CUDA Tile Qwen3Attention with a KV cache on every Qwen3Attention+cache test case in the database and compare
 the attention output and the new K/V written to the cache with the stored outputs.
 
-Usage (from week_07/): python -m tests.run_kv_attention build/kv_attention_test.db build/libqwen3_kv_attention.so
+Usage (from final/): python -m tests.run_kv_attention build/kv_attention_test.db build/libqwen3_kv_attention.so
 """
 import ctypes
 import sys

@@ -21,7 +21,7 @@ H. every test prompt is sent once streaming and once not, plus one ignore_eos re
    The checks never rely on which requests ran in the same batch (in full mode there are no fixed batches), only on each
    request's own result.
 
-Usage (from week_07/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B
+Usage (from final/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B
 """
 import json
 import sys

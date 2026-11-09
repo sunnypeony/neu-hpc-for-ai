@@ -1,9 +1,9 @@
-"""Compile modules/qwen3_model.cu, start server/http_server.py on a Modal H100 and run `aiperf profile` against it on
+"""Compile modules/qwen3_model.cu, start server/http_server.py on a Modal H200 and run `aiperf profile` against it on
 localhost in the same container, for every configuration of a workload (aiperf_common.WORKLOADS, the same as
 modal_vllm_aiperf.py); the AIPerf output files and the server's step log of each configuration are copied back to
 build/aiperf/ours-<mode>-<model>/<workload>/<configuration>/ (not committed).
 
-Run from week_07/:
+Run from final/:
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-0.6B --mode baseline [--log-steps]       # smoke workload
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name W2 \\
         --max-batch-size 32 --num-kv-blocks 6000 [--only c8] [--requests 16] [--repeat 3] [--rates 0.5,1,2 for W6]
@@ -15,7 +15,7 @@ import modal
 from modal_jobs.aiperf_common import AIPERF, CONCURRENCY, SERVER_LOG, WORKLOAD_TIMEOUT, run_configs, save, wait_ready, workload
 from modal_jobs.modal_common import GPU, HF_HOME, WORKDIR, compile_module, hf_cache, image, server_command
 
-app = modal.App("week07-server-aiperf", image=image)
+app = modal.App("final-server-aiperf", image=image)
 
 
 @app.function(gpu=GPU, timeout=WORKLOAD_TIMEOUT, volumes={HF_HOME: hf_cache})

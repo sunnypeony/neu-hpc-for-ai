@@ -1,6 +1,6 @@
 """Generate Qwen3RMSNorm test cases with random bf16 weights and store them in SQLite.
 
-Usage (from week_07/): python -m tests.generate_rmsnorm_test build/rmsnorm_test.db
+Usage (from final/): python -m tests.generate_rmsnorm_test build/rmsnorm_test.db
 """
 import sys
 

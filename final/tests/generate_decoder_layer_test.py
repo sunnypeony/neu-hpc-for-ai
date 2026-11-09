@@ -1,7 +1,7 @@
 """Generate Qwen3DecoderLayer test cases with random bf16 weights and store them in SQLite.
 Inputs hidden_states, position_ids, attention_mask; the expected output is the layer output hidden_states.
 
-Usage (from week_07/): python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
+Usage (from final/): python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
 """
 import sys
 

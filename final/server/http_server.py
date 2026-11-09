@@ -16,7 +16,7 @@ paged), prefills the admitted ones, decodes every running sequence one token, an
 --log-steps prints one line per step (Server.log_line) and, in paged and full modes, one line when requests wait for free
 blocks.
 
-Usage (from week_07/):
+Usage (from final/):
     python -m server.http_server build/libqwen3_model.so Qwen/Qwen3-0.6B --mode kv --max-batch-size 4 --port 8000 [--log-steps]
 """
 import argparse

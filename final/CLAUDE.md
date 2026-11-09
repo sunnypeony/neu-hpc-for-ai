@@ -1,19 +1,33 @@
 # Project rules
 
 ## Goal
-Follow-up assignment of `week_04_05` (an HPC course assignment): on top of the existing Qwen3 inference engine in CUDA Tile C++,
-implement three optimizations — a KV cache, PagedAttention and continuous batching — and measure them on an H100 with AIPerf,
-comparing vLLM and our server (Qwen/Qwen3-4B), our server both without and with the optimizations.
-Reference implementation: modeling_qwen3.py of HF transformers.
-Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen/Qwen3-4B.
+Final project of the HPC course, built on the `week_07` Qwen3 inference server (CUDA Tile C++ kernels,
+`baseline / kv / paged / full` modes). The goal is vLLM-level performance without PyTorch, measured with
+AIPerf against vLLM on the same GPU:
+- Weekly: report TTFT and ITL of a single 131072-token sequence on Qwen/Qwen3-4B vs vLLM on H200
+  (see "Weekly long-context measurement").
+- Part 0: TTFT and ITL of Qwen3-4B within 10x of vLLM for any workload (H200).
+- Part 1: implement Qwen3-30B-A3B (Qwen3MLP replaced by the sparse MoE block; reference
+  `modeling_qwen3_moe.py` / `modular_qwen3_moe.py` of HF transformers) with the same test-generation
+  workflow; fork the server; AIPerf vs vLLM on a single H200.
+- Part 2: two-GPU mock of MoE all-to-all (routing, permutation, dispatch all-to-all, mock experts,
+  combine all-to-all, un-permutation, scale) with CUDA Tile gather-scatter on one GPU and NCCL across GPUs,
+  as in `docs/assignment/` figure 1.
+- Part 3: data parallelism + expert parallelism of Qwen3-30B-A3B over K H200 GPUs (K = 1..8); AIPerf vs
+  vLLM on two H200 and vs our single H200.
+- Part 4: TTFT and ITL within 3x of vLLM for any workload.
+- Part 5: vLLM V1 multi-process architecture for one node with K GPUs, TP = 1, DP = EP = K: K API servers,
+  K engine cores, a DP coordinator, and an HTTP load balancer across the API servers
+  (`docs/assignment/` figure 2).
+Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 
 ## Repository and directory scope
-- This repository contains several course assignments. Everything for this assignment is in the `week_07/` folder
-  (a plain copy of `week_04_05/` at the start of the assignment, see PROGRESS.md)
-- Only add or modify files inside `week_07/`; do not change the folders of other assignments or the files at the repository root
-- `week_04_05/` is read-only: never modify it
-- All commands (test generation, compilation, Modal runs) use `week_07/` as the working directory
-- Modal scripts mount only the `week_07/` folder, not the whole repository
+- This repository contains several course assignments. Everything for this project is in the `final/` folder
+  (a copy of `week_07/` at the start of the project, see PROGRESS.md); the assignment text and figures are in `docs/assignment/`
+- Only add or modify files inside `final/`; do not change the folders of other assignments or the files at the repository root
+- `week_04_05/` and `week_07/` are read-only: never modify them
+- All commands (test generation, compilation, Modal runs) use `final/` as the working directory
+- Modal scripts mount only the `final/` folder, not the whole repository
 
 ## CUDA Tile C++ reference material (important)
 - CUDA Tile C++ is a new API added only in CUDA 13.3; your training data very likely has no accurate knowledge of it
@@ -24,22 +38,25 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 
 ## Toolchain
 - Compilation and execution both happen on Modal GPUs (there is no local GPU)
-- The Modal image, CUDA version, GPU model and compile command follow the configuration validated by Stage 0 step 3 of this assignment (H100 regression),
-  recorded below in this section; it is the `week_04_05` configuration (validated by its Stage 2 vector add smoke test, 2026-10-18) with the GPU changed to H100
-  and the target architecture changed to sm_90
-- Validation status (Stage 0, 2026-11-02, Modal H100): every module, `qwen3_generate` and `qwen3_tokenize` compile with `-arch=sm_90`; all module tests,
-  tests D, E, F and G pass (E and G with the near-tie rule below);
-  vLLM + AIPerf run (Qwen3-0.6B)
+- The Modal image, CUDA version, GPU model and compile command follow the configuration validated by Stage 0 step 4 of this project (H200 regression),
+  recorded below in this section; it is the `week_07` configuration (validated by week_07 Stage 0 on the H100, 2026-11-02; itself the `week_04_05`
+  configuration of its Stage 2 vector add smoke test, 2026-10-18, with the GPU changed to H100 and the target architecture to sm_90) with the GPU changed
+  to H200. H200 is Hopper (sm_90) like the H100, so the target architecture stays `-arch=sm_90` and the compile commands are unchanged
+- Validation status (Stage 0 of this project, Modal H200): **not run yet** — the Modal token of the Stage 0 session had expired, so the H200
+  regression (step 4) and the 128K measurements (steps 5, 6) are pending. Last validated status (week_07 Stage 0, 2026-11-02, Modal H100):
+  every module, `qwen3_generate` and `qwen3_tokenize` compile with `-arch=sm_90`; all module tests, tests D, E, F and G pass (E and G with the
+  near-tie rule below); vLLM + AIPerf run (Qwen3-0.6B)
 - Configuration:
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
     pip installs `torch==2.14.1` (ships its own CUDA 13.0 runtime), `safetensors==0.8.0`, `sqlalchemy>=2.0`, `numpy`
   - CUDA version: 13.4 (image 13.4.3, nvcc V13.4.92); driver 610.57.04
-  - GPU: Modal `gpu="H100"` (`modal_common.GPU`, sm_90) for every Modal script; `week_04_05` used `A10` (sm_86) and, for the benchmark, `A100-80GB` (sm_80)
+  - GPU: Modal `gpu="H200"` (`modal_common.GPU`, sm_90) for every Modal script; `week_07` used `H100` (sm_90); `week_04_05` used `A10` (sm_86) and, for the
+    benchmark, `A100-80GB` (sm_80)
   - Compile command:
     `nvcc --enable-tile -std=c++20 -arch=sm_90 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
   - The `.so` is called through ctypes; the `extern "C"` wrapper functions return `cudaError_t` (0 means success)
   - `sqlite3.sqlite_version` in the image is 3.44.2 (≥ 3.37)
-- Compile command for executables (from Stage 9: `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`) (`modal_jobs/modal_common.compile_program`):
+- Compile command for executables (week_04_05 Stage 9: `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`) (`modal_jobs/modal_common.compile_program`):
   `nvcc --enable-tile -std=c++20 -arch=sm_90 -Ikernels engine/<x> -o build/<x without extension> -I/opt/tokenizers-cpp/include -I/opt/nlohmann
   -L/opt/tokenizers-cpp/rust/target/release -ltokenizers_c -ldl -lpthread -lm`
 - The C++ tokenizer and the JSON library are fetched at pinned versions when the Modal image is built (`modal_jobs/modal_common.py`) and are not committed to the repository:
@@ -48,11 +65,11 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `cargo build --release` in `rust/` to get the static library `libtokenizers_c.a`; programs use its C API (`include/tokenizers_c.h`) through `engine/tokenizer.h`
   - The single header `json.hpp` of nlohmann/json v3.11.3 (GitHub release), placed at `/opt/nlohmann/nlohmann/json.hpp`
   - The executables do not depend on Python at run time (the tokenizer library is linked statically)
-- The `week_04_05` benchmark `modal_jobs/modal_benchmark.py` also uses `modal_common.GPU` (H100): sm_90 binaries do not run on an A100
-- Our image (from Stage 1) also pip installs `fastapi==0.146.0`, `uvicorn==0.54.0`, `uv`, and `aiperf==0.13.0` in the venv `/opt/aiperf` (same as the vLLM image)
-- vLLM and AIPerf (from Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
+- The `week_04_05` benchmark `modal_jobs/modal_benchmark.py` also uses `modal_common.GPU` (H200): sm_90 binaries do not run on an A100
+- Our image (week_07 Stage 1) also pip installs `fastapi==0.146.0`, `uvicorn==0.54.0`, `uv`, and `aiperf==0.13.0` in the venv `/opt/aiperf` (same as the vLLM image)
+- vLLM and AIPerf (week_07 Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
   `vllm==0.32.0` installed with uv), not mixed with our image; `aiperf==0.13.0` is installed in a separate venv (`/opt/aiperf`) of that image;
-  `vllm serve` and `aiperf profile` run in the same H100 container and AIPerf connects to `localhost`; from Stage 5 vLLM runs with
+  `vllm serve` and `aiperf profile` run in the same H200 container and AIPerf connects to `localhost`; from week_07 Stage 5 vLLM runs with
   `--no-enable-prefix-caching`;
   AIPerf uses the completions endpoint with streaming, `--extra-inputs '{"ignore_eos": true, "temperature": 0}'` and `--tokenizer` set to the same Qwen3 model;
   per configuration the AIPerf summaries (`profile_export_aiperf.json` / `.csv`), the gzipped server log of the run and `run.txt` (requests,
@@ -64,52 +81,52 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 1. `tests/generate_<module>_test.py`: run the HF module with random weights and write to SQLite according to the schema (`build/<module>_test.db`)
 2. `modules/qwen3_<module>.cu`: the CUDA Tile C++ implementation, compiled into a shared library (`build/libqwen3_<module>.so`)
 3. `tests/run_<module>.py`: call the shared library and compare with the expected outputs in the database
-4. `modal_jobs/modal_<module>.py`: generate the database, compile and run the test on a Modal GPU (from Stage 0 of this assignment the database is
+4. `modal_jobs/modal_<module>.py`: generate the database, compile and run the test on a Modal GPU (from week_07 Stage 0 the database is
    generated in the Modal container by `modal_common.compile_and_run`, which deletes and regenerates `build/<module>_test.db` before the test; the local
    `build/` is not uploaded)
-- Directories (from Stage 11): the files of a new module go into: reusable kernels and call sequences in `kernels/<module>.cuh`, the `extern "C"` wrapper in
+- Directories (week_04_05 Stage 11): the files of a new module go into: reusable kernels and call sequences in `kernels/<module>.cuh`, the `extern "C"` wrapper in
   `modules/qwen3_<module>.cu`, the generator and the runner in `tests/` (`generate_<module>_test.py`, `run_<module>.py`; input construction shared by
   generators also goes in `tests/`), the Modal script in `modal_jobs/modal_<module>.py`; the schema and the SQLAlchemy models are in `schema/`,
   the inference server in `server/`, the C++ tokenizer and the self-contained programs in `engine/`, benchmarks in `benchmark/`; compiled artifacts (`.so`, executables)
   and generated `.db` files all go in `build/` (ignored by `.gitignore`, not committed)
-- How to run: all commands use `week_07/` as the working directory; run `mkdir -p build` before running commands
+- How to run: all commands use `final/` as the working directory; run `mkdir -p build` before running commands
   (`build/` is ignored by `.gitignore` and does not exist after a fresh checkout, so the generators cannot create `build/<module>_test.db`;
   on the remote side `modal_common.compile_module` / `compile_program` create it before compiling); Python scripts are always run with `python -m <directory>.<file name>`
   (e.g. `python -m tests.run_mlp build/mlp_test.db build/libqwen3_mlp.so`, `modal run -m modal_jobs.modal_mlp`),
   imports across directories start from the assignment root (e.g. `from schema import db`, `from tests.runner import run_tests`), and `sys.path` is not modified;
   `.cu` files include kernel headers with `#include "<x>.cuh"`, and nvcc gives the directory with `-Ikernels`; the remote working directory on Modal is the uploaded
-  `week_07/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
-- The schema and the SQLAlchemy models are produced by Stage 1 and shared by all modules; no separate table is created for a single module
+  `final/` (`modal_common.WORKDIR`), and remote compiled artifacts also go into its `build/`
+- The schema and the SQLAlchemy models are produced by week_04_05 Stage 1 and shared by all modules; no separate table is created for a single module
 - Qwen3MLP is the first module implemented; later modules use the four MLP files as the structural template and reuse code as much as possible
-- Shared files (from Stage 3):
+- Shared files (week_04_05 Stage 3):
   - `tests/run_<module>.py` contains only TOL (with its derivation comment), the ctypes declarations and `run_case()`, then calls `runner.run_tests`
     and passes the result out with `sys.exit` (one file may test several class_names in turn, such as the two-level attention test);
     reading the database, comparison (including the shape check and the pad-row policy chosen by class_name), per-case output and the summary are all in `tests/runner.py`
   - `modal_jobs/modal_<module>.py` only defines the app and calls `modal_common.compile_and_run("<module>")`; the remote function returns the exit status of the test,
     and the local entrypoint does `raise SystemExit(...)`, so the exit status of the local `modal run` is the test result;
     the image, GPU, timeout and nvcc command are all in `modal_jobs/modal_common.py`
-  - Shared kernels (from Stage 5): tile code cannot be called across compilation units, so reusable kernels go in headers in `kernels/` and are `#include`d by each `modules/qwen3_<module>.cu`:
+  - Shared kernels (week_04_05 Stage 5): tile code cannot be called across compilation units, so reusable kernels go in headers in `kernels/` and are `#include`d by each `modules/qwen3_<module>.cu`:
     `kernels/common.cuh` (includes, `bf16`, `finish_launches()`), `kernels/linear.cuh`, `kernels/rmsnorm.cuh`, `kernels/rope.cuh`;
-    from Stage 6 also `kernels/attention.cuh` (the fused attention kernel and the call sequence of Qwen3Attention) and `kernels/mlp.cuh` (`gate_up_silu_kernel` and the call sequence of Qwen3MLP);
-    from Stage 7 also `kernels/decoder_layer.cuh` (the residual addition `add_kernel` and the call sequence of Qwen3DecoderLayer `launch_qwen3_decoder_layer`, shared by `modules/qwen3_decoder_layer.cu` and `modules/qwen3_model.cu`)
-  - Shared ctypes (from Stage 8): `server/model_lib.py` (the ctypes declarations of `modules/qwen3_model.cu` in `load()`, and `forward()`, which assembles the weight pointers by state_dict name and
+    from week_04_05 Stage 6 also `kernels/attention.cuh` (the fused attention kernel and the call sequence of Qwen3Attention) and `kernels/mlp.cuh` (`gate_up_silu_kernel` and the call sequence of Qwen3MLP);
+    from week_04_05 Stage 7 also `kernels/decoder_layer.cuh` (the residual addition `add_kernel` and the call sequence of Qwen3DecoderLayer `launch_qwen3_decoder_layer`, shared by `modules/qwen3_decoder_layer.cu` and `modules/qwen3_model.cu`)
+  - Shared ctypes (week_04_05 Stage 8): `server/model_lib.py` (the ctypes declarations of `modules/qwen3_model.cu` in `load()`, and `forward()`, which assembles the weight pointers by state_dict name and
     allocates the scratch buffers), shared by `tests/run_model.py` and `server/server.py`; the error measure `runner.worst_ratio` is shared by `runner.run_tests`
     and `server/test_server.py`
-  - Inference server (from Stage 8): `server/server.py`, `server/test_server.py`, `modal_jobs/modal_server.py`; `modal_jobs/modal_common.py` additionally has `compile_module()`,
-    `run_script()` and the Modal Volume that caches checkpoints (`week7-hf-cache`, mounted as `HF_HOME`)
-  - Self-contained C++ programs (from Stage 9): `kernels/model.cuh` (`embedding_kernel` and the call sequence of Qwen3ForCausalLM `launch_qwen3_model`,
+  - Inference server (week_04_05 Stage 8): `server/server.py`, `server/test_server.py`, `modal_jobs/modal_server.py`; `modal_jobs/modal_common.py` additionally has `compile_module()`,
+    `run_script()` and the Modal Volume that caches checkpoints (`final-hf-cache`, mounted as `HF_HOME`; `week_07` used `week7-hf-cache`)
+  - Self-contained C++ programs (week_04_05 Stage 9): `kernels/model.cuh` (`embedding_kernel` and the call sequence of Qwen3ForCausalLM `launch_qwen3_model`,
     shared by `modules/qwen3_model.cu` and `engine/qwen3_generate.cu`; `modules/qwen3_model.cu` keeps only the `extern "C"` wrapper), `engine/tokenizer.h` (tokenizer
     loading, encode, decode, shared by `engine/qwen3_generate.cu` and `engine/qwen3_tokenize.cpp`), `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`,
     `engine/test_generate.py`, `modal_jobs/modal_generate.py`; `server/test_inputs.py` (test prompts, block-boundary prompts, `MAX_NEW_TOKENS`, HF reference model) is shared by `server/test_server.py`
     and `engine/test_generate.py`; `modal_jobs/modal_common.py` additionally has `compile_program()`
-  - HTTP server (from Stage 1 of week_07): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
+  - HTTP server (week_07 Stage 1): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
     `server/test_http.py` (test H), `modal_jobs/modal_http.py`; `Server.generate_ids` (`server/server.py`) is the generation loop of the baseline mode,
     shared by `server.generate` (tests D / E), the benchmark and the HTTP server: per-row `max_new_tokens` and `ignore_eos` and an `on_step` callback,
     with the week_04_05 behaviour when they are not given
-  - AIPerf (from Stage 1 of week_07): `modal_jobs/aiperf_common.py` (the AIPerf install, `aiperf_command()`, the workload, `wait_ready()`, saving the
+  - AIPerf (week_07 Stage 1): `modal_jobs/aiperf_common.py` (the AIPerf install, `aiperf_command()`, the workload, `wait_ready()`, saving the
     output files), shared by `modal_jobs/modal_vllm_aiperf.py` and `modal_jobs/modal_server_aiperf.py`, which differ only in the image and how the
     server is started; `modal_common.server_command()` starts our server (shared by `modal_server_aiperf.py` and `modal_http.py`)
-  - KV cache (from Stage 2 of week_07): in `kernels/attention.cuh` `kv_store_kernel`, `kv_attention_kernel` (fused attention over the cache,
+  - KV cache (week_07 Stage 2): in `kernels/attention.cuh` `kv_store_kernel`, `kv_attention_kernel` (fused attention over the cache,
     q_len <= kv_len), `launch_qkv` (q/k/v_proj, norms, RoPE, shared by both attention call sequences) and `launch_qwen3_attention_kv`;
     `launch_qwen3_decoder_layer_kv` in `kernels/decoder_layer.cuh`; `last_token_kernel` and `launch_qwen3_model_kv` (prefill and decode steps,
     lm_head on the last position only) in `kernels/model.cuh`, `extern "C" qwen3_model_kv` in `modules/qwen3_model.cu`, `model_lib.kv_cache()` /
@@ -117,7 +134,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `modules/qwen3_kv_attention.cu`, `tests/run_kv_attention.py`, `modal_jobs/modal_kv_attention.py` (class_name `Qwen3Attention+cache`, no
     pad-row policy in `runner.py`); `attention_inputs.cached_additive_mask`. KV layout per layer: K and V (batch, kv_heads, max_len, head_dim) bf16,
     K after k_norm and RoPE, allocated per batch with longest prompt + largest max_tokens slots; left-padded slots are masked
-  - Paged KV cache (from Stage 3 of week_07): in `kernels/attention.cuh` `KV_BLOCK` (= `ATTN_BC` = 64), `paged_store_kernel`,
+  - Paged KV cache (week_07 Stage 3): in `kernels/attention.cuh` `KV_BLOCK` (= `ATTN_BC` = 64), `paged_store_kernel`,
     `paged_attention_kernel` (fused, online softmax, reads K/V through the block table and per-row `seq_lens`, causal by position id) and
     `launch_qwen3_attention_paged`; `launch_decoder_layer_with` (decoder_layer.cuh) and `launch_model_last_with` (model.cuh) are the shared bodies
     of the layer / last-position model call sequences, taking the attention / layer as a lambda (baseline, kv and paged keep their launch order);
@@ -128,18 +145,18 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
     `tests/kv_attention_inputs.py` (configurations, cases and the HF DynamicCache reference, shared by the kv and paged generators).
     Pool layout per layer: K and V (num_blocks, kv_heads, KV_BLOCK, head_dim) bf16, views of one (num_layers, 2, num_blocks, ...) allocation; only
     valid tokens are stored, logical slot = position id; block table (rows, max_blocks) int32
-  - Continuous batching (from Stage 4 of week_07): `server.Sequence` (one request: prompt ids, max_tokens, ignore_eos, emit callback, block table,
+  - Continuous batching (week_07 Stage 4): `server.Sequence` (one request: prompt ids, max_tokens, ignore_eos, emit callback, block table,
     context, reservation) and `server.Scheduler` (iteration-level scheduling on `server.kv_blocks`, `step()` = admission, prefill, decode, finish),
     used by `http_server.run_continuous` (with `sequence_of`) and by the staggered-arrival test of `server/test_server.py` (mode full); no new kernel
     (prefill and decode go through `model_lib.forward_paged`); `Server.log_line` (one step-log line, `Server.log_step` uses it)
-  - AIPerf measurements (from Stage 5 of week_07): workloads `smoke`, `W1`–`W6` (`aiperf_common.WORKLOADS`, `workload()`; W6 rates given at
+  - AIPerf measurements (week_07 Stage 5): workloads `smoke`, `W1`–`W6` (`aiperf_common.WORKLOADS`, `workload()`; W6 rates given at
     run time) and `aiperf_common.run_configs()` (every configuration of a workload in one server container), used by both AIPerf scripts
-    (`--workload-name`, `--only`, `--requests`, `--repeat`, `--rates`; ours also `--max-batch-size`, `--num-kv-blocks`); results in
-    `benchmark/aiperf_results.md`; step log fields `iter` (iteration start to start) and `kv_tokens` / `kv_slots` (`Server.begin_iteration`,
+    (`--workload-name`, `--only`, `--requests`, `--repeat`, `--rates`; ours also `--max-batch-size`, `--num-kv-blocks`); week_07's results in
+    `week_07/benchmark/aiperf_results.md` (not copied); step log fields `iter` (iteration start to start) and `kv_tokens` / `kv_slots` (`Server.begin_iteration`,
     `end_iterations`, `kv_log`)
-  - Benchmark (from Stage 10): `benchmark/benchmark.py`, `benchmark/benchmark_results.md`, `modal_jobs/modal_benchmark.py`
-  - Shared by generators (from Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
-- TOL derivation (required for every module from Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
+  - Benchmark (week_04_05 Stage 10): `benchmark/benchmark.py`, `modal_jobs/modal_benchmark.py` (its results stay in `week_07/benchmark/benchmark_results.md`)
+  - Shared by generators (week_04_05 Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from week_04_05 Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
+- TOL derivation (required for every module from week_04_05 Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
   an fp32 reference without any intermediate rounding. For each class_name report three worst ratios: replay vs HF, HF vs fp32,
   replay vs fp32, and state in which case and at which position each worst ratio occurs. TOL is set from the worst "replay vs HF" ratio.
   If "replay vs fp32" exceeds 2 times "HF vs fp32", find the cause first, then set TOL.
@@ -148,6 +165,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 ## Hard requirements
 - All model computation is done in our own CUDA Tile kernels (including kernels newly written or extended for this assignment);
   vLLM, FlashInfer, cuBLAS or torch must not be used for model computation
+- NCCL may be used only for communication between GPUs; it does not do model computation
 - Attention (including the paged version) must be a single fused kernel (online softmax)
 - All modules support batching (a batch dimension + padding mask)
 - Single-module tests use random weights; end-to-end tests first use the real Qwen/Qwen3-0.6B weights, and finally Qwen/Qwen3-4B
@@ -166,7 +184,7 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
 - Every mode is compared with HF (`server/test_server.py <lib> <model> <mode>`: D, E and L; paged and full with a pool of 64 blocks; full on
   staggered arrivals, every request against HF on its prompt alone): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
-- Near-tie rule for generation comparisons (from Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
+- Near-tie rule for generation comparisons (week_07 Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
   `test_inputs.compare_generation` in every new generation test
 - `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program of `week_04_05` (baseline generation process)
@@ -223,17 +241,43 @@ Development and tests use Qwen/Qwen3-0.6B first; the final measurements use Qwen
   in use) to analyse performance bottlenecks
 
 ## Git
-- The main branch of this assignment is `week_07` (not the repository default branch)
-- Each stage starts a new branch from the latest `week_07`, named `week_07-stage-<N>-<name>`
-  (for example `week_07-stage-0-setup`)
-- The target (base) branch of a PR must be `week_07`, never the repository default branch
-- Never push directly to `week_07` or the repository default branch
-- `week_04_05/` and the `week_04_05` branch are read-only
-- Do not commit large files: model weights, generated .db databases, compiled artifacts (.so) and AIPerf outputs are all in .gitignore (`week_07/.gitignore`;
+- The main branch of this project is `final` (not the repository default branch)
+- Each stage starts a new branch from the latest `final`, named `final-stage-<N>-<name>`
+  (for example `final-stage-0-setup`)
+- The target (base) branch of a PR must be `final`, never the repository default branch
+- Never push directly to `final`, `week_07` or the repository default branch
+- `week_04_05/`, `week_07/` and the `week_04_05` / `week_07` branches are read-only
+- Do not commit large files: model weights, generated .db databases, compiled artifacts (.so) and AIPerf outputs are all in .gitignore (`final/.gitignore`;
   .db files and compiled artifacts go in `build/`)
 
+## Weekly long-context measurement
+- Model Qwen/Qwen3-4B, YaRN factor 4.0, original_max_position_embeddings 32768, on both vLLM and our server.
+- GPU: one H200 on Modal.
+- Input exactly 131072 tokens, output exactly 256 tokens (ignore_eos, temperature 0), concurrency 1,
+  streaming completions endpoint.
+- vLLM: max_model_len 131328, prefix caching disabled, other defaults kept; pinned vLLM 0.32.0 and
+  AIPerf 0.13.0.
+- vLLM: 1 warmup + 3 measured requests. Our server: as many measured requests as the run time allows (at
+  least 1).
+- Record each run as a row in `benchmark/weekly_report.md`.
+
+## Pending decisions
+These are not decided. When a stage depends on one, stop and raise it in the handoff report; do not
+choose a side.
+- P1: whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations.
+- P2: whether "without using PyTorch" forbids importing torch in the server at run time (test generation
+  and HF references use PyTorch either way).
+- P3: whether split-KV (flash-decoding) decode attention with a separate reduction step is allowed under
+  "attention must be a single fused kernel".
+- P4: the HF reference for long-context correctness (HF eager cannot run at 128K; sdpa, or eager only at
+  moderate lengths).
+- P5: whether Part 5's GPU worker is a separate process from the engine core when TP = 1.
+- P6: whether profiling scripts (nsys / ncu) are an allowed exception to "no extra infrastructure".
+- P7: the submission format of the final project (deadline, what to submit besides the `final/` link
+  and commit hash).
+
 ## Progress record
-- At the end of each stage, update `week_07/PROGRESS.md`:
+- At the end of each stage, update `final/PROGRESS.md`:
   the stage status (Not started / In progress / PR opened / Merged) and important decisions
 
 ## Handoff report

@@ -18,7 +18,7 @@ decode and the result does not depend on timing. Every request is compared with 
 generate(max_new_tokens = its max_tokens) (compare_generation; ending at max_tokens or eos), L with one HF fp32 and one
 HF bf16 forward over prompt + our tokens (every step: max|ours - fp32| <= 2 * max|HF bf16 - fp32|).
 
-Usage (from week_07/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv|paged|full]
+Usage (from final/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv|paged|full]
 """
 import gc
 import sys

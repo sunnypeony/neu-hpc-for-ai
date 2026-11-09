@@ -6,14 +6,14 @@ import modal
 
 from modal_jobs.aiperf_common import CONCURRENCY, INSTALL_AIPERF, PORT
 
-# week_07/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
+# final/ is uploaded to WORKDIR, which is the working directory of every remote function and command, so
 # the project is imported and run from its root as locally (python -m <package>.<module>).
-WORKDIR = "/root/week_07"
+WORKDIR = "/root/final"
 # Compiled libraries and programs and the test databases are in build/ (not committed).
 BUILD = f"{WORKDIR}/build"
 # Real checkpoints are cached across runs in a Modal Volume mounted at HF_HOME.
 HF_HOME = "/root/hf_cache"
-hf_cache = modal.Volume.from_name("week7-hf-cache", create_if_missing=True)
+hf_cache = modal.Volume.from_name("final-hf-cache", create_if_missing=True)
 
 # C++ tokenizer for the self-contained programs: the C API of mlc-ai/tokenizers-cpp (the HF tokenizers Rust library,
 # crate pinned to 0.21.4) built as a static library at a fixed commit, and the nlohmann/json single header at a fixed tag.
@@ -38,7 +38,7 @@ image = (
     .workdir(WORKDIR)
     .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "build", "docs", ".venv", "__debug__", ".DS_Store"])
 )
-GPU = "H100"
+GPU = "H200"
 TIMEOUT = 3600
 NVCC = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_90", "-shared", "-Xcompiler", "-fPIC"]
 # Executables (engine/qwen3_generate.cu, engine/qwen3_tokenize.cpp) link the tokenizer's static library.

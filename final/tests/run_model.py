@@ -1,7 +1,7 @@
 """Run the CUDA Tile Qwen3ForCausalLM forward on every Qwen3ForCausalLM test case in the database and compare the logits
 with the stored ones.
 
-Usage (from week_07/): python -m tests.run_model build/model_test.db build/libqwen3_model.so
+Usage (from final/): python -m tests.run_model build/model_test.db build/libqwen3_model.so
 """
 import sys
 

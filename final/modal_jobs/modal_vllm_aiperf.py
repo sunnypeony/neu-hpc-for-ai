@@ -1,11 +1,11 @@
-"""Start `vllm serve` on a Modal H100 and run `aiperf profile` against it on localhost in the same container, for every
+"""Start `vllm serve` on a Modal H200 and run `aiperf profile` against it on localhost in the same container, for every
 configuration of a workload (aiperf_common.WORKLOADS, the same as modal_server_aiperf.py); the AIPerf output files and
 vLLM's log of each configuration are copied back to build/aiperf/vllm-<model>/<workload>/<configuration>/ (not committed).
 
 vLLM has its own image (not modal_common.image); AIPerf is in a separate venv of it (aiperf_common). Both versions are
 pinned. From Stage 5 vLLM runs with --no-enable-prefix-caching (AIPerf's synthetic prompts share prefixes).
 
-Run from week_07/:
+Run from final/:
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-0.6B                                  # smoke workload
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name W2 [--only c8] [--repeat 3] [--rates ...]
 """
@@ -26,7 +26,7 @@ vllm_image = (
     .env({"HF_HOME": HF_HOME})
 )
 
-app = modal.App("week07-vllm-aiperf", image=vllm_image)
+app = modal.App("final-vllm-aiperf", image=vllm_image)
 
 
 def vllm_command(model):
