@@ -14,7 +14,7 @@ Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
-| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline | | In progress |
+| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) (draft) | In progress |
 | 1 | | Long-context correctness (YaRN, last-position lm_head, long prefill memory) | | Not started |
 | 2 | | Profiling | | Not started |
 | 3 | | Part 0 optimization (10x) | | Not started |
