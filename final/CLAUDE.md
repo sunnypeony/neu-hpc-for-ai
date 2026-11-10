@@ -251,7 +251,9 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   .db files and compiled artifacts go in `build/`)
 
 ## Weekly long-context measurement
-- Model Qwen/Qwen3-4B, YaRN factor 4.0, original_max_position_embeddings 32768, on both vLLM and our server.
+- Model Qwen/Qwen3-4B, YaRN factor 4.0625, original_max_position_embeddings 32768, on both vLLM and our server
+  (32768 × 4.0625 = 133120 positions cover the 131072 + 256 = 131328 of the sequence; with factor 4.0, the Qwen3 model-card value,
+  the table has 131072 positions and vLLM 0.32.0 fails at the first decode step, position 131072; user decision, final Stage 0).
 - GPU: one H200 on Modal.
 - Input exactly 131072 tokens, output exactly 256 tokens (ignore_eos, temperature 0), concurrency 1,
   streaming completions endpoint.

@@ -4,7 +4,7 @@ vLLM's log of each configuration are copied back to build/aiperf/vllm-<model>/<w
 
 vLLM has its own image (not modal_common.image); AIPerf is in a separate venv of it (aiperf_common). Both versions are
 pinned. From week_07 Stage 5 vLLM runs with --no-enable-prefix-caching (AIPerf's synthetic prompts share prefixes).
---yarn applies YaRN (factor 4, original_max_position_embeddings 32768) through --hf-overrides "rope_parameters", as in
+--yarn applies YaRN (factor 4.0625, original_max_position_embeddings 32768) through --hf-overrides "rope_parameters", as in
 vLLM 0.32.0's docs/features/context_extension.md; --allow-long-max-model-len sets VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 (vLLM
 refuses a --max-model-len above the length it derives from the model config otherwise).
 
@@ -26,7 +26,7 @@ from modal_jobs.modal_common import GPU, HF_HOME, hf_cache
 
 VLLM_VERSION = "0.32.0"
 # YaRN of the weekly long-context measurement (CLAUDE.md); rope_theta of Qwen3 is part of rope_parameters.
-YARN = {"rope_parameters": {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32768, "rope_theta": 1000000}}
+YARN = {"rope_parameters": {"rope_type": "yarn", "factor": 4.0625, "original_max_position_embeddings": 32768, "rope_theta": 1000000}}
 
 vllm_image = (
     modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")
