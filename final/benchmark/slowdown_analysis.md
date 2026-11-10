@@ -1,7 +1,7 @@
 # Slowdown analysis (final Stage 0, Step 11)
 
 Why our server is slow on Qwen/Qwen3-4B on one H200, measured on 2026-11-10 on Modal (`NVIDIA H200`, 143771 MiB, max SM clock
-1980 MHz, 132 SMs). Code under test: `final-stage-0-setup` at `a444dc5` (no kernel change on the branch); the experiments E1–E5
+1980 MHz, 132 SMs). Code under test: `final-stage-0-setup` at `95ec92d` (no kernel change on the branch); the experiments E1–E5
 were single changes on scratch copies (not committed). Batch 1, `full`-mode code path (`model_lib.forward_paged`).
 Commands and the scratch scripts: see "How the numbers were produced" at the end.
 
@@ -202,7 +202,7 @@ Estimates from the measured shares, assuming the linear time grows as n and the 
 
 ## How the numbers were produced
 
-Scratch files (not committed), in a copy of `final/` at `a444dc5` (and one copy per experiment):
+Scratch files (not committed), in a copy of `final/` at `95ec92d` (and one copy per experiment):
 
 - `tests/prof_forward.py <lib> <model> <cases> [--no-warmup]`: loads Qwen3-4B as the server does (`checkpoint_dir`,
   `safetensors.load_file(device="cuda")`, `model_lib.kv_pool(args, 520, 64)`), warms up with a 64-token prefill and one decode
