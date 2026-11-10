@@ -42,10 +42,10 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   recorded below in this section; it is the `week_07` configuration (validated by week_07 Stage 0 on the H100, 2026-11-02; itself the `week_04_05`
   configuration of its Stage 2 vector add smoke test, 2026-10-18, with the GPU changed to H100 and the target architecture to sm_90) with the GPU changed
   to H200. H200 is Hopper (sm_90) like the H100, so the target architecture stays `-arch=sm_90` and the compile commands are unchanged
-- Validation status (Stage 0 of this project, Modal H200): **not run yet** — the Modal token of the Stage 0 session had expired, so the H200
-  regression (step 4) and the 128K measurements (steps 5, 6) are pending. Last validated status (week_07 Stage 0, 2026-11-02, Modal H100):
-  every module, `qwen3_generate` and `qwen3_tokenize` compile with `-arch=sm_90`; all module tests, tests D, E, F and G pass (E and G with the
-  near-tie rule below); vLLM + AIPerf run (Qwen3-0.6B)
+- Validation status (Stage 0 of this project, 2026-11-09, Modal H200): every module, `qwen3_generate` and `qwen3_tokenize` compile with
+  `-arch=sm_90` with no source change; all module tests (max errors identical to the H100), tests D, E and L in the four modes on Qwen3-0.6B and
+  Qwen3-4B, F and G, and H in the four modes (also paged and full with 4 blocks) pass (E, G and H with the near-tie rule below);
+  vLLM + AIPerf run at 128K (Qwen3-4B, YaRN 4.0625)
 - Configuration:
   - Modal image: `modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")`,
     pip installs `torch==2.14.1` (ships its own CUDA 13.0 runtime), `safetensors==0.8.0`, `sqlalchemy>=2.0`, `numpy`

@@ -43,13 +43,52 @@ Status values: Not started / In progress / PR opened / Merged.
   `max_position_embeddings` of the config **without** the factor (40960 for Qwen3-4B), so `--max-model-len 131328` (and even 131072) is expected
   to need `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`; the YaRN cos/sin cache has `original_max_position_embeddings × factor` = 131072 positions
   (`yarn_scaling_rope.py`), so the last 256 positions of a 131072 + 256 sequence lie beyond it (to be checked in the run)
-- **Blocked**: the H200 regression (step 4) and the 128K runs (steps 5, 6) were not run: `modal app list` gives "Token has expired" with the
-  `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` of this session's environment. Nothing was measured; `benchmark/weekly_report.md` has no row yet
-
+- `modal_vllm_aiperf.py` prints vLLM's startup log; `aiperf_command` leaves out `--warmup-request-count` when the warm-up count is 0 (AIPerf
+  0.13.0 rejects 0; without the flag it runs no warm-up phase)
+- H200 regression (step 4), Modal H200 (vLLM reports 139.79 GiB device memory), 2026-11-09, all databases regenerated in the container;
+  no `.cu` / `.cuh` changed; H100 values from `week_07/PROGRESS.md`:
+  - Modules, identical to the H100 (pass count and max abs error): MLP 16 / 16 (3.906e-3), RMSNorm 22 / 22 (6.250e-2), RoPE 8 / 8 (3.125e-2),
+    `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3), `Qwen3DecoderLayer` 15 / 15 (1.250e-1),
+    `Qwen3ForCausalLM` 10 / 10 (2.500), `Qwen3Attention+cache` 14 / 14 (6.250e-2), `Qwen3Attention+paged` 14 / 14 (6.250e-2)
+  - Server, Qwen3-0.6B: D PASS in every mode, ours vs fp32 2.346e-1 (H100 the same), HF bf16 vs fp32 2.676e-1 (H100 2.529e-1), ratio 0.877
+    (H100 0.928): only the HF bf16 reference changed. E 4 / 4 (baseline, kv, paged; prompt 1 near tie as on the H100), full 7 / 7 (requests 0, 1,
+    5, 6 near ties, as on the H100). L worst: baseline / kv step 26 0.949, paged step 27 0.972, full request 0 step 19 1.234 (all as on the H100).
+    Peak memory 1.56 GiB baseline, 1.51 kv, 1.95 paged / full
+  - Server, Qwen3-4B: D PASS, ratio 0.444 in every mode (H100 0.444); E 4 / 4 identical to HF (baseline, kv, paged), full 7 / 7 with request 6
+    (110-token prompt) a near tie at step 25, gap 0.375 (H100: all 7 identical); L worst: baseline / kv step 27 1.207, paged step 13 1.240 (as on
+    the H100), **full request 6 step 30 1.479** (H100 request 6 step 8 1.290; limit 2). Peak memory 7.72 / 7.66 / 8.22 / 8.22 GiB (as on the H100)
+  - `modal_generate` Qwen3-0.6B: F 13 / 13, G 4 / 4 (prompt 1 near tie, as on the H100)
+  - `modal_http` Qwen3-0.6B: H 23 / 23 in baseline, kv, paged, full, paged with 4 blocks (3 `admission:` lines) and full with 4 blocks (73);
+    **paged with `--num-kv-blocks 2`: the first 13 checks pass, then HTTP 400 and exit 1**: the block-boundary group (added at the end of
+    week_07 Stage 3, after its 2-block run) has a 110-token prompt with max_tokens 32 that needs 3 blocks, more than the whole pool, which the
+    server rejects by design (CLAUDE.md "Admission in paged mode"); week_07 never ran this test version with 2 blocks. Not changed
+- vLLM 128K (step 5): `vllm serve Qwen/Qwen3-4B --port 8000 --dtype bfloat16 --max-model-len 131328 --seed 0 --no-enable-prefix-caching
+  --hf-overrides '{"rope_parameters": {"rope_type": "yarn", "factor": 4.0625, "original_max_position_embeddings": 32768, "rope_theta": 1000000}}'`
+  with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`:
+  - Without the env var vLLM refuses: "User-specified max_model_len (131328) is greater than the derived max_model_len
+    (max_position_embeddings=40960.0 or model_max_length=None in model's config.json)" (the YaRN factor is not applied to this bound)
+  - With factor 4.0 (as first specified) vLLM starts, the prefill of the 131072 tokens runs (about 11 s), and the first decode step
+    (`num_computed_tokens=[131072]`, position 131072, one past the 32768 × 4 = 131072-entry YaRN cos/sin table) fails with
+    "CUDA error: device-side assert triggered"; EngineDeadError, all 3 measured requests fail. User decision: factor 4.0625 (133120 positions)
+  - vLLM startup with factor 4.0625: "non-default args: {... 'max_model_len': 131328, 'hf_overrides': {'rope_parameters': {'rope_type': 'yarn',
+    'factor': 4.0625, ...}}, 'enable_prefix_caching': False}", the warning above, "GPU KV cache size: 862,256 tokens, Maximum concurrency for
+    131,328 tokens per request: 6.57x"; no log line names the RoPE type beyond the non-default args
+  - 1 warm-up + 3 measured requests, 0 errors; usage prompt_tokens 131072 and completion_tokens 256 for every request (AIPerf ISL 131072,
+    usage_prompt_tokens_diff 0 %); TTFT avg 10621.8 / p50 10624.1 / max 10631.9 ms; ITL avg 7.970 / p50 7.969 / max 7.973 ms; request latency
+    avg 12654.2 / p50 12656.2 / max 12663.9 ms; output token throughput 20.2 tokens/s (125.5 tokens/s per user during decode)
+- Our server 128K (step 6), `--mode full --max-batch-size 1 --num-kv-blocks 2100 --log-steps`, 1 measured request, no warm-up, Modal timeout
+  3600 s (no YaRN: positions beyond 32K are numerically wrong, expected): the request was sent at 23:44:12; at 00:43:14 it had no first token
+  and the Modal function hit its timeout ("FunctionTimeoutError: ... hit its timeout of 3600s"). TTFT > 3542 s, no ITL. The server reported no
+  error before the timeout (no OOM: the model and the 2100-block pool, 18.5 GiB, were allocated before the port opened); the step log stayed in
+  the container (only returned when a configuration finishes), so where the prefill time goes is not known. Not changed
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
+- Stage 0 (user decision): YaRN factor 4.0625 instead of 4.0 for the weekly measurement, so that the 131072 + 256 positions lie inside the
+  YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 
 ## Open items
-- Steps 4–6 of Stage 0 (H200 regression, vLLM and our server at 128K) after the Modal token is renewed
+- The 2-block paged HTTP run fails by design since the block-boundary group was added (see Stage 0 output); whether to drop it from the
+  regression list or keep it as an expected 400 is a human decision
+- Our server's 128K prefill does not finish within 1 hour (Stage 1 / 2: long prefill, profiling)
