@@ -80,7 +80,37 @@ Status values: Not started / In progress / PR opened / Merged.
   3600 s (no YaRN: positions beyond 32K are numerically wrong, expected): the request was sent at 23:44:12; at 00:43:14 it had no first token
   and the Modal function hit its timeout ("FunctionTimeoutError: ... hit its timeout of 3600s"). TTFT > 3542 s, no ITL. The server reported no
   error before the timeout (no OOM: the model and the 2100-block pool, 18.5 GiB, were allocated before the port opened); the step log stayed in
-  the container (only returned when a configuration finishes), so where the prefill time goes is not known. Not changed
+  the container (only returned when a configuration finishes), so where the prefill time goes is not known. Not changed- Step 10, TTFT scaling sweep (2026-11-10, Modal H200, Qwen3-4B): `aiperf_common.WORKLOADS["sweep"]`, the weekly measurement's configuration
+  (same vLLM flags: YaRN 4.0625, max_model_len 131328, `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`, prefix caching off; streaming, temperature 0, ignore_eos,
+  concurrency 1) with input 4096 / 8192 / 16384 / 32768 and output 16 tokens, 1 request per length, no warm-up; ours `full`, one server start,
+  `--max-batch-size 1 --num-kv-blocks 2100 --log-steps`, Modal timeout 14400 s for the four lengths (each watched against the 1-hour limit; none
+  came near it). Every request succeeded on both servers; usage prompt / completion tokens equal the lengths (n / 16) on both.
+  Code: `modal_server_aiperf.py` sends the server's output line by line to the container's stdout as well as SERVER_LOG (`PYTHONUNBUFFERED=1`,
+  a tee thread), `--timeout` defaults to 1 hour for `long128k` / `sweep` (`aiperf_common.LONG_TIMEOUTS`, other workloads 8 hours);
+  `Server.log_now` prints `HH:MM:SS.mmm prefill start|end ...` at once around the prefill forward of `Scheduler.prefill` (with `--log-steps`).
+  Qwen3-0.6B `full` server test after the change: D, E, L PASS
+
+  | Input | Our TTFT (ms) | Our ITL (ms) | vLLM TTFT (ms) | vLLM ITL (ms) | TTFT ratio | ITL ratio |
+  |---|---|---|---|---|---|---|
+  | 4096 | 8837.7 | 271.570 | 96.6 | 3.586 | 91.4 | 75.7 |
+  | 8192 | 30415.1 | 427.512 | 169.7 | 3.726 | 179.2 | 114.7 |
+  | 16384 | 111280.2 | 739.387 | 375.5 | 3.842 | 296.3 | 192.5 |
+  | 32768 | 418128.7 | 1364.058 | 1016.8 | 4.186 | 411.2 | 325.9 |
+
+  - Fit TTFT = a · n^k on 16384 and 32768: ours k = 1.910 (a = 9.95e-4 ms), extrapolated TTFT at 131072 = **5903 s** (consistent with the
+    > 3542 s lower bound of the 128K run). Check of the method on vLLM: its fit gives k = 1.437 and 7.5 s at 131072 against the measured
+    10.6 s, so a two-point fit underestimates when the quadratic (attention) share keeps growing; ours is already close to n^2, so its
+    extrapolation is less affected, but it is still an estimate, not a measurement
+  - Prefill log lines of our server (start, end with the time from the start of `Scheduler.prefill` to the forward's return; the forward ends
+    with `cudaDeviceSynchronize`):
+    `02:44:58.810 prefill start seqs 1 tokens 4096` / `02:45:07.591 prefill end ... forward 8781.82 ms`;
+    `02:45:18.178 ... tokens 8192` / `02:45:48.553 ... forward 30377.95 ms`;
+    `02:46:01.352 ... tokens 16384` / `02:47:52.560 ... forward 111213.14 ms`;
+    `02:48:10.372 ... tokens 32768` / `02:55:08.366 ... forward 418005.58 ms`.
+    TTFT − prefill = 56, 37, 67, 123 ms (HTTP, tokenization, scheduling, streaming the first token): the TTFT is the prefill forward
+  - Our ITL grows with the context (272 → 1364 ms per token, about linearly in n: the decode attention reads the whole cache in one fused
+    kernel per head group); vLLM's ITL grows only from 3.6 to 4.2 ms
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -91,4 +121,4 @@ Status values: Not started / In progress / PR opened / Merged.
 ## Open items
 - The 2-block paged HTTP run fails by design since the block-boundary group was added (see Stage 0 output); whether to drop it from the
   regression list or keep it as an expected 400 is a human decision
-- Our server's 128K prefill does not finish within 1 hour (Stage 1 / 2: long prefill, profiling)
+- Our server's 128K prefill does not finish within 1 hour; extrapolated ~5903 s from the step 10 sweep (Stage 1 / 2: long prefill, profiling)
