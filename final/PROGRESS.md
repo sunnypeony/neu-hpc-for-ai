@@ -108,8 +108,8 @@ Status values: Not started / In progress / PR opened / Merged.
     `02:46:01.352 ... tokens 16384` / `02:47:52.560 ... forward 111213.14 ms`;
     `02:48:10.372 ... tokens 32768` / `02:55:08.366 ... forward 418005.58 ms`.
     TTFT − prefill = 56, 37, 67, 123 ms (HTTP, tokenization, scheduling, streaming the first token): the TTFT is the prefill forward
-  - Our ITL grows with the context (272 → 1364 ms per token, about linearly in n: the decode attention reads the whole cache in one fused
-    kernel per head group); vLLM's ITL grows only from 3.6 to 4.2 ms
+  - Our ITL grows with the context (272 → 1364 ms per token, roughly linear in n; not profiled, the cause is for Stage 2); vLLM's ITL grows
+    only from 3.6 to 4.2 ms
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
