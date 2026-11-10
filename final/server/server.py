@@ -11,6 +11,7 @@ import collections
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -120,6 +121,12 @@ class Server:
         printed at the start of the next iteration, with that iteration's total time (begin_iteration)."""
         if self.log_steps:
             self.pending_lines.append(f"step {kind} seqs {seqs} time {(time.perf_counter() - began) * 1e3:.2f} ms{extra}")
+
+    def log_now(self, text):
+        """A step-log line printed at once with the wall-clock time (the start and end of a prefill forward, which can
+        take minutes on a long prompt)."""
+        if self.log_steps:
+            print(f"{datetime.now().strftime('%H:%M:%S.%f')[:-3]} {text}", flush=True)
 
     def begin_iteration(self):
         """Start of an iteration (a step of a static batch, one Scheduler.step): print the previous iteration's lines with
@@ -357,7 +364,9 @@ class Scheduler:
         for seq in admitted:
             seq.table = [blocks.allocate() for _ in range(blocks_for(len(seq.prompt_ids)))]
             seq.context = len(seq.prompt_ids)
+        server.log_now(f"prefill start seqs {len(admitted)} tokens {width}")
         logits = self.forward(admitted, input_ids, position_ids_for(attention_mask), attention_mask)
+        server.log_now(f"prefill end seqs {len(admitted)} tokens {width} forward {(time.perf_counter() - began) * 1e3:.2f} ms")
         running_before = len(self.running)
         self.running += [seq for seq, finished in zip(admitted, self.emit(admitted, logits)) if not finished]
         server.log_line("prefill", len(admitted), began, self.kv_log() + f" running {running_before}")

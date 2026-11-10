@@ -16,8 +16,10 @@ ARTIFACTS = "/root/aiperf"
 SERVER_LOG = "/root/server.log"
 # Concurrency of the smoke workload, also the --max-batch-size of our server when none is given.
 CONCURRENCY = 4
-# Modal timeout of a workload run (several configurations in one container).
+# Modal timeout of a workload run (several configurations in one container); the long-context workloads of our server
+# default to 1 hour (modal_server_aiperf.py --timeout; Modal allows at most 24 hours).
 WORKLOAD_TIMEOUT = 8 * 3600
+LONG_TIMEOUTS = {"long128k": 3600, "sweep": 3600}
 # AIPerf output files brought back (the summaries); the per-request records and inputs stay in the container, so that the
 # result of a workload stays small (a large function result is downloaded from a host the session's network may block).
 KEPT_FILES = ["profile_export_aiperf.json", "profile_export_aiperf.csv"]
@@ -49,6 +51,8 @@ WORKLOADS = {
     "W5": [config("isl1024-osl256-c32", 1024, 256, concurrency=32)],
     # Weekly long-context measurement of the final project (CLAUDE.md): one 131072-token sequence, 256 output tokens.
     "long128k": [config("isl131072-osl256", 131072, 256, concurrency=1, requests=3, warmup=1)],
+    # TTFT scaling sweep of the weekly measurement's configuration (final Stage 0 step 10): 1 request per length, no warm-up.
+    "sweep": [config(f"isl{n}-osl16", n, 16, concurrency=1, requests=1, warmup=0) for n in (4096, 8192, 16384, 32768)],
 }
 
 
