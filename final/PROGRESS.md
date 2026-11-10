@@ -110,6 +110,23 @@ Status values: Not started / In progress / PR opened / Merged.
     TTFT − prefill = 56, 37, 67, 123 ms (HTTP, tokenization, scheduling, streaming the first token): the TTFT is the prefill forward
   - Our ITL grows with the context (272 → 1364 ms per token, roughly linear in n; not profiled, the cause is for Stage 2); vLLM's ITL grows
     only from 3.6 to 4.2 ms
+- Step 11, slowdown analysis (2026-11-10, Modal H200, Qwen3-4B, batch 1; tables in `benchmark/slowdown_analysis.md`; no kernel
+  change on this branch, experiments on uncommitted scratch copies, scripts not committed):
+  - nsys forwards match the step log within 5 % (P4K 8541 ms / 8782, P32K 403.5 s / 418.0, D4K 267.1 / 271, D32K 1362.0 / 1364);
+    about 1 ms of idle GPU per forward; `paged_attention_kernel` is 70.6 % (P4K), 93.8 % (P32K), 60.1 % (D4K), 92.2 % (D32K)
+  - Lower bounds (H200 989.4 TFLOP/s bf16 dense, 4.8 TB/s): attention 1183–1274× from its bound in every case, linear kernels
+    62–242×
+  - ncu (with `--clock-control none`; locking the clocks fails on Modal): `paged_attention_kernel<128>` has 6336 B of stack per
+    thread (cuobjdump) and moves 228 GB of local loads / 142 GB of local stores per P4K launch, tensor pipe 0.08 %; the linear
+    kernels also spill (128 B stack, 12.5 % occupancy, `hmma` only); decode linear grids are 16–64 CTAs (0.06–0.24 waves)
+  - Single-change experiments: E1 bf16 PV with `ct::mma` (stack 0) 118× on prefill attention, 44.5× on decode attention
+    (P32K prefill 418 → 28.1 s, D32K step 1364 → 137 ms); E2 causal skip 1.94–1.97×; E3 1-row decode query tile 35× at D32K
+    (also stack 0); E4 decode linear BM 1 / BN 16 2.5–2.6× (D4K step 271 → 219 ms); E5 128 × 128 × 64 tiles 2.3–4.1× on the
+    prefill linear kernels (P4K 8782 → 6910 ms) but decode +13 %. Every affected module test still passes; worst ratios
+    unchanged or within 2.5 % (paged 5.455e-2 → 5.588e-2 with E1)
+  - Conclusion: "fp32 PV + register spill" is confirmed and is a defect (C1); the prefill linear tiles (C4) and the decode
+    linear grid (C5) are defects; the missing causal skip (C2, 2×) is an expected cost of the design; reaching 10× of vLLM
+    at 131072 needs C1, C4, C5 and the decode-attention parallelism C7 (which depends on Pending decision P3)
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
@@ -121,4 +138,5 @@ Status values: Not started / In progress / PR opened / Merged.
 ## Open items
 - The 2-block paged HTTP run fails by design since the block-boundary group was added (see Stage 0 output); whether to drop it from the
   regression list or keep it as an expected 400 is a human decision
-- Our server's 128K prefill does not finish within 1 hour; extrapolated ~5903 s from the step 10 sweep (Stage 1 / 2: long prefill, profiling)
+- Our server's 128K prefill does not finish within 1 hour; extrapolated ~5903 s from the step 10 sweep; causes in
+  `benchmark/slowdown_analysis.md` (Step 11)
