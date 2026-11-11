@@ -130,7 +130,7 @@ Status values: Not started / In progress / PR opened / Merged.
     linear grid (C5) are defects; the missing causal skip (C2, 2×) is an expected cost of the design; reaching 10× of vLLM
     at 131072 needs C1, C4, C5 and the decode-attention parallelism C7 (which depends on Pending decision P3)
 
-## Stage 1 output (in progress)
+## Stage 1 output
 - Decisions recorded in CLAUDE.md: P3 decided (split-KV with a separate reduction kernel allowed for decode; the attention
   hard requirement rewritten), P4 decided (long-context correctness: HF eager up to 32768 positions, HF sdpa logits at
   about 40K, no HF reference at 131072); P1, P2, P5, P6, P7 keep their numbers. New stage table above
@@ -151,8 +151,37 @@ Status values: Not started / In progress / PR opened / Merged.
   column 492), replay vs fp32 2^-4.56 (case 13, row 1, position 3, column 1562; below 2 x HF vs fp32); TOL = 2^-3 unchanged
 - `server/test_http.py` takes the pool size (`modal_jobs/modal_http.py` passes `--num-kv-blocks`): a request that needs more
   blocks than the whole pool must get HTTP 400; the others are checked as before
-- **Blocked**: every Modal run is refused ("Workspace ... has exceeded its spend limit"), so the build, res-usage, module
-  test on the GPU, regression, performance and ncu (Steps 2.4, 3.3, 4, 5) have not run; the kernel change is not compiled yet
+- Earlier attempts were blocked by the Modal spend limit; the runs below are from 2026-11-11 (Modal H200), all databases regenerated
+  in the container, no source change after commit `ae80559`
+- Build and resource usage (`cuobjdump --dump-resource-usage` of `libqwen3_paged_attention.so` / `libqwen3_model.so`):
+  `paged_attention_kernel<128>` REG 168, **STACK 0** (Stage 0: 6336 B), SHARED 66752 B; `<64>` REG 168, STACK 0. `attention_kernel` and
+  `kv_attention_kernel` (unchanged) still have STACK 7000 (`<128>`) / 3448 (`<64>`)
+- Module tests: `Qwen3Attention+paged` 26 / 26, max abs error 6.250e-2 (the 14 old cases as in Stage 0, every new case <= 6.250e-2);
+  `Qwen3Attention+cache` 14 / 14 (6.250e-2), `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3),
+  `Qwen3ForCausalLM` 10 / 10 (2.500): identical to Stage 0
+- Server (D, E, L), paged and full:
+  - Qwen3-0.6B paged: D ratio 0.877, E 4 / 4 (prompt 1 near tie), L worst step 4 0.906; full: D 0.877, E 7 / 7 (requests 0, 1, 5, 6 near
+    ties), L worst request 0 step 19 1.233 (Stage 0 1.234)
+  - Qwen3-4B paged: D ratio 0.444, E 4 / 4 (prompt 1 near tie), L worst step 4 1.079 (Stage 0 step 13 1.240); full: D 0.444, E 7 / 7
+    (requests 5, 6 near ties), L worst request 1 step 0 1.495 (Stage 0 request 6 step 30 1.479; limit 2). Peak memory 8.22 GiB as before
+- HTTP test H, Qwen3-0.6B: PASS in paged, full, paged with 4 blocks and **paged with 2 blocks** (the 110-token boundary prompt and
+  staggered request 6 need 3 blocks and get the expected HTTP 400; this closes the Stage 0 open item)
+- TTFT sweep (Qwen3-4B, `full`, same configuration as Stage 0 step 10; vLLM values from Stage 0, vLLM unchanged):
+
+  | Input | Our TTFT (ms) | Our ITL (ms) | TTFT ratio | ITL ratio | Stage 0 TTFT / now | Stage 0 ITL / now |
+  |---|---|---|---|---|---|---|
+  | 4096 | 2644.9 | 111.821 | 27.4 | 31.2 | 3.3 | 2.4 |
+  | 8192 | 5573.4 | 115.194 | 32.8 | 30.9 | 5.5 | 3.7 |
+  | 16384 | 12955.2 | 121.977 | 34.5 | 31.7 | 8.6 | 6.1 |
+  | 32768 | 26787.8 | 135.823 | 26.3 | 32.4 | 15.6 | 10.0 |
+
+  Prefill forwards 2589 / 5535 / 12887 / 26667 ms. TTFT = a · n^k on 16384 / 32768 gives k = 1.048 (Stage 0 1.910): the prefill is now
+  dominated by the linear-in-n work (the linear kernels, C4), not by attention. ITL is almost flat in the context (112 -> 136 ms):
+  the decode linear grid (C5) dominates
+- Weekly 128K measurement (`long128k`, `--max-batch-size 1 --num-kv-blocks 2100 --requests 1 --warmup 0`, no YaRN on our side as in
+  Stage 0): 1 request, 0 errors, ISL 131072 / OSL 256; **TTFT 124217 ms** (prefill forward 123676 ms), **ITL 216.43 ms**, request latency
+  179.4 s; 11.7x / 27.2x of vLLM (row in `benchmark/weekly_report.md`). Decode steps at 131K context 215-217 ms
+- Stage 1 work (C1, C2) is complete; the remaining gap to 10x is the linear kernels (C4, C5; Stage 3) and decode attention (C7, Stage 4)
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
@@ -162,7 +191,5 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 
 ## Open items
-- The 2-block paged HTTP run fails by design since the block-boundary group was added (see Stage 0 output); whether to drop it from the
-  regression list or keep it as an expected 400 is a human decision
-- Our server's 128K prefill does not finish within 1 hour; extrapolated ~5903 s from the step 10 sweep; causes in
-  `benchmark/slowdown_analysis.md` (Step 11)
+- Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
+  are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
