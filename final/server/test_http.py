@@ -20,12 +20,17 @@ H. every test prompt is sent once streaming and once not, plus one ignore_eos re
    decode(ids).
    The checks never rely on which requests ran in the same batch (in full mode there are no fixed batches), only on each
    request's own result.
+   With a pool size given (the server's --num-kv-blocks), a request that needs more blocks than the whole pool
+   (blocks_for(prompt tokens + max_tokens) > pool) must get HTTP 400 (CLAUDE.md "Admission in paged mode") and passes
+   when it does; the other requests are checked as above. With pool 0 (the server's default pool) no request is expected
+   to be rejected.
 
-Usage (from final/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B
+Usage (from final/, with the server running): python -m server.test_http Qwen/Qwen3-0.6B [pool size]
 """
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -39,10 +44,17 @@ from server.test_inputs import (BOUNDARY_PROMPT_TOKENS, MAX_NEW_TOKENS, NEAR_TIE
 
 
 def complete(body):
-    """POST /v1/completions; returns (text, token_ids, number of text chunks). A stream is read event by event."""
+    """POST /v1/completions; returns (text, token_ids, number of text chunks), or (None, None, 400) when the server answers
+    HTTP 400. A stream is read event by event."""
     request = urllib.request.Request(f"http://localhost:{PORT}/v1/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request) as response:
+    try:
+        response = urllib.request.urlopen(request)
+    except urllib.error.HTTPError as error:
+        if error.code == 400:
+            return None, None, 400
+        raise
+    with response:
         if not body["stream"]:
             choice = json.loads(response.read())["choices"][0]
             return choice["text"], choice["token_ids"], 1
@@ -59,8 +71,24 @@ def complete(body):
 
 
 model_name = sys.argv[1]
+pool_blocks = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 directory = checkpoint_dir(model_name)
 tokenizer = AutoTokenizer.from_pretrained(directory)
+
+
+def rejected(body):
+    """True when the request needs more KV blocks than the whole pool, so the server must answer HTTP 400."""
+    return pool_blocks > 0 and blocks_for(len(tokenizer.encode(body["prompt"])) + body["max_tokens"]) > pool_blocks
+
+
+def check_rejected(label, body, result):
+    """The check of a request that needs more blocks than the pool: passes when it got HTTP 400."""
+    ok = result[2] == 400
+    needs = blocks_for(len(tokenizer.encode(body["prompt"])) + body["max_tokens"])
+    print(f"H {label}: {'PASS' if ok else 'FAIL'} (needs {needs} blocks, pool {pool_blocks}: "
+          f"{'HTTP 400 as expected' if ok else 'expected HTTP 400'})")
+    return ok
+
 prompts = test_prompts(tokenizer)
 long_prompts = boundary_prompts(tokenizer)
 
@@ -92,6 +120,9 @@ with ThreadPoolExecutor(len(bodies)) as pool:
 h_ok = True
 for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
     row = prompts.index(body["prompt"]) if i < 2 * len(prompts) else IGNORE_EOS_PROMPT
+    if rejected(body):
+        h_ok = check_rejected(f"request {i} (prompt {row})", body, (text, ids, chunks)) and h_ok
+        continue
     text_ok = text == tokenizer.decode(ids, skip_special_tokens=True)
     if body.get("ignore_eos"):
         status, step, gap = "ignore_eos", None, None
@@ -122,6 +153,9 @@ with ThreadPoolExecutor(1 + len(mixed)) as pool:
     blocking.result()
 for row, (body, (text, ids, chunks)) in enumerate(zip(mixed, results)):
     max_tokens = body["max_tokens"]
+    if rejected(body):
+        h_ok = check_rejected(f"mixed max_tokens {max_tokens} (prompt {row})", body, (text, ids, chunks)) and h_ok
+        continue
     count_ok = len(ids) == max_tokens or (len(ids) < max_tokens and ids[-1] in eos_token_ids)
     status, step, gap = compare_generation(hf_ids[row][:max_tokens], ids, hf_step_logits[row])
     ok = count_ok and status != "differs" and text == tokenizer.decode(ids, skip_special_tokens=True)
@@ -140,6 +174,9 @@ with ThreadPoolExecutor(len(bodies)) as pool:
 for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
     row = len(prompts) + i
     prompt_tokens = len(tokenizer.encode(body["prompt"]))
+    if rejected(body):
+        h_ok = check_rejected(f"boundary prompt {prompt_tokens} tokens", body, (text, ids, chunks)) and h_ok
+        continue
     crossed = blocks_for(prompt_tokens + len(ids) - 1) > blocks_for(prompt_tokens)
     status, step, gap = compare_generation(hf_ids[row], ids, hf_step_logits[row])
     ok = (prompt_tokens == BOUNDARY_PROMPT_TOKENS[i] and crossed and status != "differs"
@@ -167,6 +204,9 @@ staggered = [{"prompt": p, "max_tokens": MAX_NEW_TOKENS, "stream": True, "return
 with ThreadPoolExecutor(len(staggered)) as pool:
     results = list(pool.map(delayed, range(len(staggered)), staggered))
 for row, (text, ids, chunks) in enumerate(results):
+    if rejected(staggered[row]):
+        h_ok = check_rejected(f"staggered request {row}", staggered[row], (text, ids, chunks)) and h_ok
+        continue
     status, step, gap = compare_generation(hf_ids[row], ids, hf_step_logits[row])
     ok = status != "differs" and text == tokenizer.decode(ids, skip_special_tokens=True)
     h_ok = h_ok and ok

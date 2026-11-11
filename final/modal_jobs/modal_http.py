@@ -20,7 +20,8 @@ def run(model, mode, num_kv_blocks):
     lib = compile_module("model")
     server = subprocess.Popen(server_command(lib, model, mode, log_steps=True, num_kv_blocks=num_kv_blocks), cwd=WORKDIR)
     wait_ready(server)
-    status = run_script(["server.test_http", model])
+    # The pool size lets the test expect HTTP 400 for requests that need more blocks than the whole pool.
+    status = run_script(["server.test_http", model, str(num_kv_blocks)])
     server.terminate()
     server.wait()
     return status

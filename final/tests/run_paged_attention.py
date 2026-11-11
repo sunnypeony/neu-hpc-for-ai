@@ -11,11 +11,15 @@ import torch
 
 from tests.runner import run_tests
 
-# Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)) for "0", "key" and "value".
-# The same cases, HF reference and kernel numerics (rounding points, fp32 scores / online softmax / PV) as
-# run_kv_attention.py; only the grouping of keys into KV tiles differs (blocks of valid tokens instead of cache slots
-# with left padding), which the CPU replay does not model (it computes the softmax in one piece). The replay ratios are
-# therefore those of run_kv_attention.py: replay vs HF 2^-4.19, HF vs fp32 2^-4.26, replay vs fp32 2^-4.77; TOL = 2^-3.
+# Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)) for "0", "key" and "value"
+# (valid query tokens; pad queries must output 0, tests/runner.py).
+# TOL derivation (final Stage 1, kernel with p rounded to bf16 for the PV MMA): a CPU replay of the kernel numerics
+# (online softmax over the 64-slot KV blocks with the running max, p rounded to bf16 before PV, l from the fp32 p)
+# against HF and an unrounded fp32 reference, over the 26 cases (KV_CASES + PAGED_CASES, 2 configurations):
+#   replay vs HF   2^-4.19 (5.49e-2): output "0", case 6 (Qwen3-4B sizes, 2 x 70 new tokens after 250), row 1, token 59, column 2100
+#   HF vs fp32     2^-4.26 (5.22e-2): output "0", case 6, row 1, token 42, column 492
+#   replay vs fp32 2^-4.56 (4.25e-2): output "0", case 13 (Qwen3-4B sizes, prefill 193 / 129 / 5), row 1, position 3, column 1562
+# replay vs fp32 is below 2 x HF vs fp32. TOL = 2^-3 (margin about 2.3x over replay vs HF), as before the change.
 TOL = 2.0 ** -3
 KV_BLOCK = 64  # kernels/attention.cuh KV_BLOCK
 

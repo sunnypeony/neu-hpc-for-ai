@@ -192,9 +192,14 @@ __tile_global__ void paged_store_kernel(const bf16* __restrict__ x, bf16* __rest
     }
 }
 
-// Fused attention over a paged KV cache, the same algorithm and precision as kv_attention_kernel; one KV tile is one
-// block of the row's block table. Query (b, i) at logical position positions[b, i] may see logical key slot s when
+// Fused attention over a paged KV cache: QK^T, scaling, mask, online softmax and PV in one kernel, one KV tile = one block
+// of the row's block table. Query (b, i) at logical position positions[b, i] may see logical key slot s when
 // s <= positions[b, i] and s < seq_lens[b]; a query with q_mask 0 (left padding of a prefill) sees nothing and outputs 0.
+// Causal skip: the KV loop stops after the block of the largest position among the query block's valid queries (and never
+// beyond seq_lens[b]); a query block of left padding only reads no KV block.
+// Precision: scores, running max, exponentials, l and the PV accumulator in fp32; p is rounded to bf16 for the PV MMA
+// (bf16 operands, fp32 accumulator); the output is rounded to bf16 once. (An fp32 PV made the compiler spill 6336 bytes
+// of stack per thread, final Stage 0 Step 11.)
 // q, out: (batch, q_len, q_heads, D); k_pool, v_pool: this layer's pools. Grid: (ceil(q_len / ATTN_BR), q_heads, batch).
 template <int D>
 __tile_global__ void paged_attention_kernel(const bf16* __restrict__ q, const bf16* __restrict__ k_pool,
@@ -221,11 +226,15 @@ __tile_global__ void paged_attention_kernel(const bf16* __restrict__ q, const bf
     int b = ct::bid().z;
     int kv_h = h / (q_heads / kv_heads);
     int seq_len = seq_lens[b];
-    int num_kv = (seq_len + KV_BLOCK - 1) / KV_BLOCK;
 
     auto q_tile = ct::reshape<ct::shape<ATTN_BR, D>>(q_view.load_masked(b, qb, h, 0));
     auto q_pos = ct::element_cast<int>(ct::reshape<ct::shape<ATTN_BR, 1>>(pos_view.load_masked(b, qb)));
+    // Rows past q_len load q_mask 0 (zero padding), so they are not valid.
     auto q_valid = ct::reshape<ct::shape<ATTN_BR, 1>>(q_mask_view.load_masked(b, qb)) != 0;
+    // Keys visible to some valid query of the block: slots 0 .. last_pos (-1: no valid query), never past seq_len.
+    int last_pos{ct::reduce_max(ct::select(q_valid, q_pos, ct::full<ct::tile<int, ct::shape<ATTN_BR, 1>>>(-1)), 0_ic)};
+    int visible = last_pos + 1 < seq_len ? last_pos + 1 : seq_len;
+    int num_kv = (visible + KV_BLOCK - 1) / KV_BLOCK;
     auto m = ct::full<rows_tile>(-FLT_MAX);
     auto l = ct::zeros<rows_tile>();
     auto acc = ct::zeros<out_tile>();
@@ -242,7 +251,8 @@ __tile_global__ void paged_attention_kernel(const bf16* __restrict__ q, const bf
         auto new_m = ct::max(m, ct::reduce_max(scores, 1_ic));
         auto alpha = ct::exp(m - new_m);
         auto p = ct::select(allowed, ct::exp(scores - new_m), ct::zeros<scores_tile>());
-        acc = acc * alpha + ct::matmul(p, ct::element_cast<float>(v_tile));
+        // l sums the fp32 p; PV uses p rounded to bf16.
+        acc = ct::mma(ct::element_cast<bf16>(p), v_tile, acc * alpha);
         l = l * alpha + ct::sum(p, 1_ic);
         m = new_m;
     }

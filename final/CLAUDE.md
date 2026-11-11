@@ -166,7 +166,10 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 - All model computation is done in our own CUDA Tile kernels (including kernels newly written or extended for this assignment);
   vLLM, FlashInfer, cuBLAS or torch must not be used for model computation
 - NCCL may be used only for communication between GPUs; it does not do model computation
-- Attention (including the paged version) must be a single fused kernel (online softmax)
+- Attention fuses QK^T, online softmax and PV in one kernel; no attention matrix is materialized.
+  For decode, the KV may be split into chunks processed by separate CTAs (split-KV / flash-decoding), whose
+  partial outputs and log-sum-exp values are merged by a separate reduction kernel. (Pending decision P3, decided in
+  final Stage 1.)
 - All modules support batching (a batch dimension + padding mask)
 - Single-module tests use random weights; end-to-end tests first use the real Qwen/Qwen3-0.6B weights, and finally Qwen/Qwen3-4B
 - When generating reference data, HF uses attn_implementation="eager"
@@ -187,6 +190,10 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 - Near-tie rule for generation comparisons (week_07 Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
   `test_inputs.compare_generation` in every new generation test
+- Long-context correctness: up to 32768 positions, compare with HF eager as for every other test; beyond
+  32768 (where YaRN is active), compare the logits with HF `attn_implementation="sdpa"` at about 40K tokens;
+  at 131072 tokens there is no HF reference: only the performance measurement and a check that the
+  generated text is coherent. (Pending decision P4, decided in final Stage 1.)
 - `qwen3_generate` (`engine/qwen3_generate.cu`) is the self-contained C++ inference program of `week_04_05` (baseline generation process)
 
 ## Server
@@ -269,10 +276,6 @@ choose a side.
 - P1: whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations.
 - P2: whether "without using PyTorch" forbids importing torch in the server at run time (test generation
   and HF references use PyTorch either way).
-- P3: whether split-KV (flash-decoding) decode attention with a separate reduction step is allowed under
-  "attention must be a single fused kernel".
-- P4: the HF reference for long-context correctness (HF eager cannot run at 128K; sdpa, or eager only at
-  moderate lengths).
 - P5: whether Part 5's GPU worker is a separate process from the engine core when TP = 1.
 - P6: whether profiling scripts (nsys / ncu) are an allowed exception to "no extra infrastructure".
 - P7: the submission format of the final project (deadline, what to submit besides the `final/` link

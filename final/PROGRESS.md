@@ -14,18 +14,20 @@ Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
-| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | PR opened |
-| 1 | | Long-context correctness (YaRN, last-position lm_head, long prefill memory) | | Not started |
-| 2 | | Profiling | | Not started |
-| 3 | | Part 0 optimization (10x) | | Not started |
-| 4 | | MoE module | | Not started |
-| 5 | | MoE model and server (single H200) | | Not started |
-| 6 | | All-to-all mock (Part 2) | | Not started |
-| 7 | | DP + EP (Part 3) | | Not started |
-| 8 | | Multi-GPU measurements (Part 3) | | Not started |
-| 9 | | vLLM process architecture (Part 5) | | Not started |
-| 10 | | Part 4 optimization (3x) | | Not started |
-| 11 | | Documentation and submission | | Not started |
+| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
+| 1 | final-stage-1-attention | Attention kernel fix (C1, C2) |  | In progress |
+| 2 |  | YaRN and long-context correctness |  | Not started |
+| 3 |  | Linear kernels (C4, C5) |  | Not started |
+| 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
+| 5 |  | Part 0 check on every workload (10x) |  | Not started |
+| 6 |  | MoE module |  | Not started |
+| 7 |  | MoE model and server (single H200) |  | Not started |
+| 8 |  | All-to-all mock (Part 2) |  | Not started |
+| 9 |  | DP + EP (Part 3) |  | Not started |
+| 10 |  | Multi-GPU measurements (Part 3) |  | Not started |
+| 11 |  | vLLM process architecture (Part 5) |  | Not started |
+| 12 |  | Part 4 optimization (3x) |  | Not started |
+| 13 |  | Documentation and submission |  | Not started |
 
 ## Stage 0 output
 - Branches: `final` created from `origin/week_07` (`5cb2fce`) and pushed without new commits; `final-stage-0-setup` from `final`
@@ -127,6 +129,30 @@ Status values: Not started / In progress / PR opened / Merged.
   - Conclusion: "fp32 PV + register spill" is confirmed and is a defect (C1); the prefill linear tiles (C4) and the decode
     linear grid (C5) are defects; the missing causal skip (C2, 2×) is an expected cost of the design; reaching 10× of vLLM
     at 131072 needs C1, C4, C5 and the decode-attention parallelism C7 (which depends on Pending decision P3)
+
+## Stage 1 output (in progress)
+- Decisions recorded in CLAUDE.md: P3 decided (split-KV with a separate reduction kernel allowed for decode; the attention
+  hard requirement rewritten), P4 decided (long-context correctness: HF eager up to 32768 positions, HF sdpa logits at
+  about 40K, no HF reference at 131072); P1, P2, P5, P6, P7 keep their numbers. New stage table above
+- `kernels/attention.cuh`, `paged_attention_kernel` only: PV as `ct::mma(ct::element_cast<bf16>(p), v_tile, acc * alpha)`
+  (C1; scores, running max, exponentials, l and acc stay fp32); causal skip (C2): the KV loop ends after the block of the
+  largest position among the query block's valid queries (`ct::reduce_max` over the q_mask-selected positions, -1 when the
+  block is padding only, then a singleton-tile to scalar conversion), never past seq_lens; comments updated.
+  `attention_kernel` and `kv_attention_kernel` unchanged
+- Module test: `tests/kv_attention_inputs.py` `PAGED_CASES` (own generator) and `kv_case()` (the old loop body, also for
+  cached_len 0); `tests/generate_paged_attention_test.py` adds them with their own block-table generator and stores
+  q_mask = the new tokens' attention mask; `tests/runner.py` pad-row policy for `Qwen3Attention+paged` (pad queries: "0"
+  expected 0, key / value not compared). Checked on the CPU: the kv database is byte-identical to the one of `final`, the
+  14 old paged cases are byte-identical, 12 cases added (26 in total). Added cases, both configurations: decode at
+  contexts 64 (rows 65 / 33) and 128 (row 129), whose new token starts a new block; prefills of 100, 130 / 20 (row 1: query
+  block 0 is padding only), 64 / 63 and 193 / 129 / 5 (q_len 193 = 3 blocks + 1 row; row 2: query blocks 0-2 padding only)
+- TOL derivation (CPU replay with p rounded to bf16 before PV, online over the 64-slot blocks; analysis script not
+  committed): replay vs HF 2^-4.19 (case 6, row 1, token 59, column 2100), HF vs fp32 2^-4.26 (case 6, row 1, token 42,
+  column 492), replay vs fp32 2^-4.56 (case 13, row 1, position 3, column 1562; below 2 x HF vs fp32); TOL = 2^-3 unchanged
+- `server/test_http.py` takes the pool size (`modal_jobs/modal_http.py` passes `--num-kv-blocks`): a request that needs more
+  blocks than the whole pool must get HTTP 400; the others are checked as before
+- **Blocked**: every Modal run is refused ("Workspace ... has exceeded its spend limit"), so the build, res-usage, module
+  test on the GPU, regression, performance and ncu (Steps 2.4, 3.3, 4, 5) have not run; the kernel change is not compiled yet
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
