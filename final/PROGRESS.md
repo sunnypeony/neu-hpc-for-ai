@@ -14,18 +14,20 @@ Status values: Not started / In progress / PR opened / Merged.
 
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
-| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | PR opened |
-| 1 | | Long-context correctness (YaRN, last-position lm_head, long prefill memory) | | Not started |
-| 2 | | Profiling | | Not started |
-| 3 | | Part 0 optimization (10x) | | Not started |
-| 4 | | MoE module | | Not started |
-| 5 | | MoE model and server (single H200) | | Not started |
-| 6 | | All-to-all mock (Part 2) | | Not started |
-| 7 | | DP + EP (Part 3) | | Not started |
-| 8 | | Multi-GPU measurements (Part 3) | | Not started |
-| 9 | | vLLM process architecture (Part 5) | | Not started |
-| 10 | | Part 4 optimization (3x) | | Not started |
-| 11 | | Documentation and submission | | Not started |
+| 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
+| 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | PR opened |
+| 2 |  | YaRN and long-context correctness |  | Not started |
+| 3 |  | Linear kernels (C4, C5) |  | Not started |
+| 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
+| 5 |  | Part 0 check on every workload (10x) |  | Not started |
+| 6 |  | MoE module |  | Not started |
+| 7 |  | MoE model and server (single H200) |  | Not started |
+| 8 |  | All-to-all mock (Part 2) |  | Not started |
+| 9 |  | DP + EP (Part 3) |  | Not started |
+| 10 |  | Multi-GPU measurements (Part 3) |  | Not started |
+| 11 |  | vLLM process architecture (Part 5) |  | Not started |
+| 12 |  | Part 4 optimization (3x) |  | Not started |
+| 13 |  | Documentation and submission |  | Not started |
 
 ## Stage 0 output
 - Branches: `final` created from `origin/week_07` (`5cb2fce`) and pushed without new commits; `final-stage-0-setup` from `final`
@@ -128,6 +130,136 @@ Status values: Not started / In progress / PR opened / Merged.
     linear grid (C5) are defects; the missing causal skip (C2, 2×) is an expected cost of the design; reaching 10× of vLLM
     at 131072 needs C1, C4, C5 and the decode-attention parallelism C7 (which depends on Pending decision P3)
 
+## Stage 1 output
+- Decisions recorded in CLAUDE.md: P3 decided (split-KV with a separate reduction kernel allowed for decode; the attention
+  hard requirement rewritten), P4 decided (long-context correctness: HF eager up to 32768 positions, HF sdpa logits at
+  about 40K, no HF reference at 131072); P1, P2, P5, P6, P7 keep their numbers. New stage table above
+- `kernels/attention.cuh`, `paged_attention_kernel` only: PV as `ct::mma(ct::element_cast<bf16>(p), v_tile, acc * alpha)`
+  (C1; scores, running max, exponentials, l and acc stay fp32); causal skip (C2): the KV loop ends after the block of the
+  largest position among the query block's valid queries (`ct::reduce_max` over the q_mask-selected positions, -1 when the
+  block is padding only, then a singleton-tile to scalar conversion), never past seq_lens; comments updated.
+  `attention_kernel` and `kv_attention_kernel` unchanged
+- Module test: `tests/kv_attention_inputs.py` `PAGED_CASES` (own generator) and `kv_case()` (the old loop body, also for
+  cached_len 0); `tests/generate_paged_attention_test.py` adds them with their own block-table generator and stores
+  q_mask = the new tokens' attention mask; `tests/runner.py` pad-row policy for `Qwen3Attention+paged` (pad queries: "0"
+  expected 0, key / value not compared). Checked on the CPU: the kv database is byte-identical to the one of `final`, the
+  14 old paged cases are byte-identical, 12 cases added (26 in total). Added cases, both configurations: decode at
+  contexts 64 (rows 65 / 33) and 128 (row 129), whose new token starts a new block; prefills of 100, 130 / 20 (row 1: query
+  block 0 is padding only), 64 / 63 and 193 / 129 / 5 (q_len 193 = 3 blocks + 1 row; row 2: query blocks 0-2 padding only)
+- TOL derivation (CPU replay of the kernel numerics with p rounded to bf16 before PV, online over the 64-slot blocks with the
+  running max, l from the fp32 p; analysis script not committed), with the test's metric (`tests/runner.py`: pad query rows of
+  "0" taken as 0 and kept in mean|expected|), over the 26 cases:
+  - replay vs HF 2^-3.67 (7.84e-2): output "0", case 13 (Qwen3-4B sizes, prefill 193 / 129 / 5), row 1, token 138 (position 74), column 1955
+  - HF vs fp32 2^-3.53 (8.65e-2): output "0", case 26 (small sizes, prefill 193 / 129 / 5), row 1, token 70 (position 6), column 37
+  - replay vs fp32 2^-3.76 (7.36e-2): output "0", case 13, row 1, token 67 (position 3), column 1562; below 2 x HF vs fp32
+  - TOL = 2^-3 kept (smallest power of two above 2^-3.67; margin 1.6x). The worst cases are the left-padded prefills: their zero
+    pad rows lower mean|expected|; over the valid rows only the three ratios are 2^-4.19 / 2^-4.26 / 2^-4.56 (case 6 / 6 / 13).
+    An earlier version of this derivation used the valid rows only; the GPU test showed the difference (below)
+  - The replay reproduces the GPU test per case (case 11 7.806e-2, 24 5.901e-2, 26 6.821e-2 equal; case 13 7.845e-2 vs 7.886e-2);
+    GPU vs replay over the valid rows at most 9.7e-3 (case 13)
+- Module test worst ratio (GPU, metric of `tests/runner.py`, TOL 2^-3 = 0.125):
+
+  | Kernel | 14 Stage 0 cases | 12 new cases | all 26 |
+  |---|---|---|---|
+  | before (Stage 0 kernel, fp32 PV, no causal skip) | 5.455e-2 (case 6) | 8.009e-2 (case 13) | 8.009e-2 |
+  | after (this stage) | 5.531e-2 (case 6) | 7.886e-2 (case 13) | 7.886e-2 |
+
+  (Stage 0 recorded 5.455e-2 on its 14 cases.)
+- Module test cases (26: the 7 KV_CASES and 6 PAGED_CASES in each of the two configurations; ids 1-13 Qwen3-4B sizes
+  (hidden 2560, 32 / 8 heads, head_dim 128), 14-26 small sizes (hidden 200, 4 / 2 heads, head_dim 64), same list):
+
+  | id | kind | batch | context (cached) | q_len | valid length per row (of context + q_len) | padding per row (where) | added |
+  |---|---|---|---|---|---|---|---|
+  | 1 / 14 | decode | 1 | 7 | 1 | 8 | 0 | Stage 0 |
+  | 2 / 15 | decode | 2 | 36 | 1 | 37 / 20 | 0 / 17 (cached part) | Stage 0 |
+  | 3 / 16 | decode | 3 | 199 | 1 | 200 / 60 / 1 | 0 / 140 / 199 (cached part) | Stage 0 |
+  | 4 / 17 | chunk after a cache | 2 | 64 | 5 | 69 / 30 | 0 / 39 (cached part) | Stage 0 |
+  | 5 / 18 | chunk after a cache | 2 | 150 | 37 | 187 / 37 | 0 / 150 (cached part) | Stage 0 |
+  | 6 / 19 | chunk after a cache | 2 | 250 | 70 | 320 / 100 | 0 / 220 (cached part) | Stage 0 |
+  | 7 / 20 | chunk after a cache | 3 | 19 | 19 | 38 / 25 / 19 | 0 / 13 / 19 (cached part) | Stage 0 |
+  | 8 / 21 | decode, new token at slot 64 (new block) | 2 | 64 | 1 | 65 / 33 | 0 / 32 (cached part) | Stage 1 |
+  | 9 / 22 | decode, new token at slot 128 (new block) | 1 | 128 | 1 | 129 | 0 | Stage 1 |
+  | 10 / 23 | prefill, not a multiple of 64 | 1 | 0 | 100 | 100 | 0 | Stage 1 |
+  | 11 / 24 | prefill, row 1: query block 0 padding only | 2 | 0 | 130 | 130 / 20 | 0 / 110 (queries) | Stage 1 |
+  | 12 / 25 | prefill | 2 | 0 | 64 | 64 / 63 | 0 / 1 (queries) | Stage 1 |
+  | 13 / 26 | prefill, 3 blocks + 1 row; row 2: query blocks 0-2 padding only | 3 | 0 | 193 | 193 / 129 / 5 | 0 / 64 / 188 (queries) | Stage 1 |
+
+  Batches with different prompt lengths: 11 / 24, 12 / 25, 13 / 26 (prefill), and 2-7 / 15-20 (different valid lengths over the cache)
+- `server/test_http.py` takes the pool size (`modal_jobs/modal_http.py` passes `--num-kv-blocks`): a request that needs more
+  blocks than the whole pool must get HTTP 400; the others are checked as before
+- Earlier attempts were blocked by the Modal spend limit. The results below are from 2026-11-11 (Modal H200, new workspace), code at
+  `3ea3c11` (kernels as in `ae80559`), all databases regenerated in the container
+- Build and resource usage (`cuobjdump -res-usage build/libqwen3_model.so`): `paged_attention_kernel<128>` REG 168, **STACK 0**
+  (Stage 0: REG 255, STACK 6336), SHARED 66752; `<64>` REG 168, STACK 0, SHARED 66808
+- Regression (Modal H200; Stage 0 values from the Stage 0 output above):
+
+  | Test | Stage 1 | Stage 0 |
+  |---|---|---|
+  | MLP / RMSNorm / RoPE | 16 / 16 (3.906e-3) / 22 / 22 (6.250e-2) / 8 / 8 (3.125e-2) | same |
+  | `eager_attention_forward` / `Qwen3Attention` | 15 / 15 (1.953e-2) / 10 / 10 (9.766e-3) | same |
+  | `Qwen3DecoderLayer` / `Qwen3ForCausalLM` | 15 / 15 (1.250e-1) / 10 / 10 (2.500) | same |
+  | `Qwen3Attention+cache` | 14 / 14 (6.250e-2) | same |
+  | `Qwen3Attention+paged` | **26 / 26** (6.250e-2; worst ratio 7.886e-2) | 14 / 14 (6.250e-2; 5.455e-2) |
+  | 0.6B baseline / kv: D, E, L | 0.877, 4 / 4 (prompt 1 near tie), L step 26 0.949 (both) | same |
+  | 0.6B paged: D, E, L | 0.877, 4 / 4 (prompt 1 near tie), **L step 4 0.906** | 0.877, 4 / 4, L step 27 0.972 |
+  | 0.6B full: D, E, L | 0.877, 7 / 7 (requests 0, 1, 5, 6 near ties), L request 0 step 19 1.233 | 0.877, 7 / 7 (same), 1.234 |
+  | 4B baseline / kv: D, E, L | 0.444, 4 / 4 identical, L step 27 1.207 (both) | same |
+  | 4B paged: D, E, L | 0.444, 4 / 4 (**prompt 1 near tie at step 23, gap 0**), **L step 4 1.079** | 0.444, 4 / 4 identical, L step 13 1.240 |
+  | 4B full: D, E, L | 0.444, 7 / 7 (**request 5 near tie at step 21, gap 0.125**; request 6 at step 25, gap 0.375), **L request 1 step 0 1.495** | 0.444, 7 / 7 (request 6, gap 0.375), L request 6 step 30 1.479 |
+  | Peak memory 0.6B / 4B | 1.56 / 1.51 / 1.95 / 1.95; 7.72 / 7.66 / 8.22 / 8.22 GiB | same |
+  | F / G (0.6B) | 13 / 13, 4 / 4 (prompt 1 near tie) | same |
+  | H (0.6B) baseline, kv, paged, full | 23 / 23 each | same |
+  | H paged, 4 blocks / full, 4 blocks | 23 / 23 (3 / 71 `admission:` lines) | 23 / 23 |
+  | H paged, 2 blocks | **23 / 23**: the 110-token boundary prompt and staggered request 6 need 3 blocks and get the expected HTTP 400 | 13 checks pass, then the unexpected 400 failed the test |
+
+  baseline and kv (other kernels) are unchanged in every number; paged and full change only where they use this kernel, and every
+  L ratio stays below 2 (our error vs fp32 at most 2 x HF bf16 vs fp32)
+- nsys (scratch copy of the code, same method as Stage 0 Step 11; one forward per case):
+
+  | Case | Forward | `paged_attention_kernel` (36 launches) | share | per launch / lower bound | Stage 0 kernel |
+  |---|---|---|---|---|---|
+  | P4K | 2539.8 ms | **28.22 ms** | 1.1 % | 784 µs / 139 µs (compute) = 5.6x | 6029.3 ms (1205x) |
+  | P32K | 26544.9 ms | 1535.5 ms | 5.8 % | 42.65 ms / 8.89 ms = 4.8x | 378524 ms (1183x) |
+  | D4K | 110.47 ms | 3.92 ms | 3.5 % | 109 µs / 3.5 µs (memory) = 31x | 160.4 ms |
+  | D32K | 134.48 ms | **28.05 ms** | 20.9 % | 779 µs / 28 µs = 28x | 1255.4 ms (1247x) |
+
+  Expectations (from E1, E2): P4K attention about 26 ms per forward: measured 28.22 ms (+8.5 %); decode slope about 0.86 µs per
+  context token: (28.05 − 3.92) ms / (32769 − 4097) tokens = **0.842 µs** (−2 %), constant 0.47 ms. Both within 20 %. The prefill is
+  now dominated by gate_up_silu and the linear kernels (P4K 37.5 % + 59.6 %; C4), the decode by the linear kernels (C5)
+- Step log, `sweep` (Qwen3-4B, `full`, same configuration as Stage 0 Step 10; vLLM from Stage 0):
+
+  | Input | Our TTFT (ms) | Our ITL (ms) | vLLM TTFT | vLLM ITL | TTFT ratio | ITL ratio | Stage 0 TTFT / ITL (ms) |
+  |---|---|---|---|---|---|---|---|
+  | 4096 | 2706.2 | 115.181 | 96.6 | 3.586 | 28.0 | 32.1 | 8837.7 / 271.570 |
+  | 8192 | 5706.1 | 118.645 | 169.7 | 3.726 | 33.6 | 31.8 | 30415.1 / 427.512 |
+  | 16384 | 13363.5 | 124.904 | 375.5 | 3.842 | 35.6 | 32.5 | 111280.2 / 739.387 |
+  | 32768 | 27495.0 | 138.596 | 1016.8 | 4.186 | 27.0 | 33.1 | 418128.7 / 1364.058 |
+
+  Prefill lines: `23:23:45.379 prefill start seqs 1 tokens 4096` / `23:23:48.012 prefill end ... forward 2634.82 ms`;
+  `23:23:56.141 ... 8192` / `23:24:01.802 ... forward 5663.94 ms`; `23:24:10.143 ... 16384` / `23:24:23.433 ... forward 13295.34 ms`;
+  `23:24:31.461 ... 32768` / `23:24:58.819 ... forward 27369.42 ms` (TTFT − prefill 71, 42, 68, 126 ms).
+  Decode fit over the 56 decode steps of the four lengths (contexts 4097-32782): **111.45 ms + 0.8165 µs per context token**
+  (Stage 0: 115.3 ms + 38.1 µs); the 128K run's decode steps (context 131073-131327) average 217.1 ms, where the fit predicts
+  218.6 ms (−0.7 %). An earlier sweep of the same code (other session, 2026-11-11) gave TTFT 2644.9 / 5573.4 / 12955.2 / 26787.8 ms
+- Weekly 128K measurement (`long128k` exactly as in CLAUDE.md: 1 warm-up + 3 measured requests; they fit in the 1-hour timeout,
+  727 s for the three): 0 errors, usage 131072 / 256 per request; TTFT 124170.5 ms (p50 124210.9, max 124223.1), ITL 217.219 ms
+  (p50 217.203, max 217.343), request latency 179.6 s; 11.7x / 27.3x of vLLM (row in `benchmark/weekly_report.md`). No YaRN on our
+  side: the timing is valid, the text past 32768 positions is not. (The other session's run had 1 measured request and no warm-up:
+  TTFT 124217 ms, ITL 216.43 ms; replaced by this run)
+- ncu of the new `paged_attention_kernel<128>` (layer 0, `--set full --clock-control none`, as in Stage 0 Step 11.3):
+
+  | Case | Grid (CTAs) | CTAs / SM (limit) | Waves | Threads / CTA | Regs | Local ld / st | Spill instr. | Achieved occupancy | DRAM (read) | Tensor pipe (hmma / gmma inst.) | Top stalls | Time |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | P4K | 64×32 = 2048 | 1 (registers, shared memory) | 15.5 | 384 | 168 | 0 / 0 | 0 / 0 | 9.7 % | 91 GB/s (64) | 18.4 % (0.93 % / 1.87 %) | long_scoreboard 1.38, selected 1.00, wait 0.81 | 789 µs |
+  | D32K | 32 | 1 | 0.24 | 384 | 168 | 0 / 0 | 0 / 0 | 9.8 % | 176 GB/s (172) | 5.0 % (1.00 % / 2.00 %) | long_scoreboard 1.38, selected 1.00, wait 0.76 | 782 µs |
+
+  (Stage 0: 256 threads, 255 registers, 228 GB / 142 GB of local memory per P4K launch, tensor pipe 0.08 %.) The kernel now uses
+  wgmma (`gmma`), which Stage 0 never saw. Remaining distance: P4K 5.6x from its compute bound with one CTA of 12 warps per SM
+  (the register file and the 66.7 KB of shared memory allow no second CTA) and the tensor pipe 18 % busy; D32K 28x from its memory
+  bound with 32 CTAs on 132 SMs (0.24 waves) at 176 GB/s, each CTA reading its kv head's 32768 keys alone, with a 64-row query tile
+  of which 1 row is valid: C7 and C3, Stage 4
+- Stage 1 work (C1, C2) is complete; the remaining gap to 10x is the linear kernels (C4, C5; Stage 3) and decode attention (C7, Stage 4)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -136,7 +268,5 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 
 ## Open items
-- The 2-block paged HTTP run fails by design since the block-boundary group was added (see Stage 0 output); whether to drop it from the
-  regression list or keep it as an expected 400 is a human decision
-- Our server's 128K prefill does not finish within 1 hour; extrapolated ~5903 s from the step 10 sweep; causes in
-  `benchmark/slowdown_analysis.md` (Step 11)
+- Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
+  are in `benchmark/slowdown_analysis.md` (C4, C5, C7)

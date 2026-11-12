@@ -22,7 +22,7 @@ num_cases = 0
 
 with Session(engine) as session:
     modules = kv_modules()
-    for args, attention, cases in modules:
+    for args, config, attention, cases in modules:
         module = db.Module(class_name="Qwen3Attention+cache", weights=save(attention.state_dict()))
         for name, value in args.items():
             module.args.append(db.ModuleArg(name=name, value=value))

@@ -30,7 +30,10 @@ def run_tests(db_path, class_name, run_case, tol):
       attention a masked key has p = 0, and 0 * NaN in its v would still be NaN. A case that fails for a non-finite pad
       row is marked "non-finite in pad rows".
     - Qwen3Attention+cache: no pad-row policy. Its attention_mask covers the kv_len cache slots, not the output rows, and
-      the padding is in the cached part, so every new token (output row, new K/V slot) is valid and compared."""
+      the padding is in the cached part, so every new token (output row, new K/V slot) is valid and compared.
+    - Qwen3Attention+paged: q_mask marks the valid new tokens (0 for the left padding of a prefill). Output "0": expected
+      pad rows are taken as 0 (a pad query sees no key); "key" / "value" (batch, kv_heads, q_len, head_dim): pad tokens
+      are not stored in the pool, so only the valid tokens are compared."""
     engine = db.connect(db_path)
     passed = 0
     total = 0
@@ -53,7 +56,14 @@ def run_tests(db_path, class_name, run_case, tol):
                     print(f"case {case.id:3d}  output {key} has shape {tuple(a.shape)}, expected {tuple(e.shape)}")
                     ok = False
                     continue
-                if "attention_mask" in inputs and class_name != "Qwen3Attention+cache":
+                if class_name == "Qwen3Attention+paged":
+                    valid = inputs["q_mask"] != 0
+                    if key == "0":
+                        e[~valid] = 0.0
+                    else:
+                        a = a.transpose(1, 2)[valid]
+                        e = e.transpose(1, 2)[valid]
+                elif "attention_mask" in inputs and class_name != "Qwen3Attention+cache":
                     valid = inputs["attention_mask"] != 0
                     if class_name in ("Qwen3DecoderLayer", "Qwen3ForCausalLM"):
                         # A NaN or Inf in a valid row fails the comparison below and shows in max_abs_err.
