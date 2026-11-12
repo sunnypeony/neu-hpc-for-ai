@@ -16,7 +16,7 @@ Status values: Not started / In progress / PR opened / Merged.
 |---|---|---|---|---|
 | 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
 | 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | Merged |
-| 2 | final-stage-2-yarn | YaRN and long-context correctness | | In progress |
+| 2 | final-stage-2-yarn | YaRN and long-context correctness | (see below) | PR opened |
 | 3 |  | Linear kernels (C4, C5) |  | Not started |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
@@ -334,6 +334,10 @@ Status values: Not started / In progress / PR opened / Merged.
   - vLLM 0.32.0 (the weekly flags: YaRN 4.0625, max_model_len 131328): the same text, ids identical:
     [785, 6234, 75493, 374, 3070, 85, 30912, 75445, 12, 22, 18, 334, 13, 151645]; no divergence
   - ours without `--rope-scaling` (information only): "The\n\nThe\n\nThe\n\n the\n\nThe station, the\n\nThe..." (64 tokens, no answer)
+- Weekly 128K with YaRN (`long128k`, `--rope-scaling`, 1 warm-up + 3 measured requests, 728 s): 0 errors, usage 131072 / 256;
+  TTFT 124478.4 ms (p50 124505.0, max 124524.4), ITL 217.860 ms (p50 217.951, max 218.134); 11.7x / 27.3x of vLLM; +0.25 % / +0.29 %
+  against Stage 1 without YaRN (124170.5 / 217.219 ms): only `rope_kernel` changed (a table load and two multiplications), and it is
+  under 0.1 % of a forward. Row in `benchmark/weekly_report.md`; the earlier rows are marked "ours without YaRN"
 - Pad-row policy of `tests/runner.py` (Step 8, report only, unchanged):
   - attention classes (`eager_attention_forward`, `Qwen3Attention`; any class with an `attention_mask` input other than those below):
     expected pad rows set to 0, the actual compared on every row, pad rows kept in mean|expected|
