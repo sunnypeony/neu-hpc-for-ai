@@ -1,6 +1,7 @@
 """ctypes binding of qwen3_model.cu, shared by run_model.py and server.py: load the library and call the forward with
 weights given by HF state_dict name."""
 import ctypes
+import math
 
 import torch
 
@@ -9,17 +10,56 @@ def load(path):
     """Load libqwen3_model.so and declare the argument types of qwen3_model."""
     lib = ctypes.CDLL(path)
     lib.qwen3_model.argtypes = ([ctypes.c_void_p] * 4 + [ctypes.POINTER(ctypes.c_void_p)] * 11 + [ctypes.c_void_p] * 15
-                                + [ctypes.c_int] * 9 + [ctypes.c_float] * 3)
+                                + [ctypes.c_int] * 9 + [ctypes.c_float] * 3 + [ctypes.c_void_p, ctypes.c_float])
     lib.qwen3_model.restype = ctypes.c_int
     lib.qwen3_model_kv.argtypes = ([ctypes.c_void_p] * 4 + [ctypes.POINTER(ctypes.c_void_p)] * 11 + [ctypes.c_void_p] * 2
                                    + [ctypes.POINTER(ctypes.c_void_p)] * 2 + [ctypes.c_void_p] * 13 + [ctypes.c_int] * 11
-                                   + [ctypes.c_float] * 3)
+                                   + [ctypes.c_float] * 3 + [ctypes.c_void_p, ctypes.c_float])
     lib.qwen3_model_kv.restype = ctypes.c_int
     lib.qwen3_model_paged.argtypes = ([ctypes.c_void_p] * 6 + [ctypes.POINTER(ctypes.c_void_p)] * 11 + [ctypes.c_void_p] * 2
                                       + [ctypes.POINTER(ctypes.c_void_p)] * 2 + [ctypes.c_void_p] * 13 + [ctypes.c_int] * 11
-                                      + [ctypes.c_float] * 3)
+                                      + [ctypes.c_float] * 3 + [ctypes.c_void_p, ctypes.c_float])
     lib.qwen3_model_paged.restype = ctypes.c_int
     return lib
+
+
+def yarn(head_dim, rope_scaling):
+    """YaRN inv_freq (head_dim / 2 fp32 values on the GPU) and attention scaling, with the operations and dtypes of HF
+    transformers 5.20.1 _compute_yarn_parameters (no attention_factor / mscale given).
+    rope_scaling: {"rope_type": "yarn", "factor", "original_max_position_embeddings", "rope_theta"}, optionally
+    "beta_fast" / "beta_slow" / "truncate" (HF's defaults 32 / 1 / True)."""
+    base = rope_scaling["rope_theta"]
+    factor = rope_scaling["factor"]
+    original = rope_scaling["original_max_position_embeddings"]
+    beta_fast = rope_scaling.get("beta_fast", 32)
+    beta_slow = rope_scaling.get("beta_slow", 1)
+    truncate = rope_scaling.get("truncate", True)
+    attention_scaling = 0.1 * math.log(factor) + 1.0
+
+    def correction_dim(rotations):
+        return (head_dim * math.log(original / (rotations * 2 * math.pi))) / (2 * math.log(base))
+
+    low = correction_dim(beta_fast)
+    high = correction_dim(beta_slow)
+    if truncate:
+        low = math.floor(low)
+        high = math.ceil(high)
+    low = max(low, 0)
+    high = min(high, head_dim - 1)
+    pos_freqs = base ** (torch.arange(0, head_dim, 2).to(dtype=torch.float) / head_dim)
+    extrapolation = 1.0 / pos_freqs
+    interpolation = 1.0 / (factor * pos_freqs)
+    ramp = torch.clamp((torch.arange(head_dim // 2, dtype=torch.float32) - low) / (high - low), 0, 1)
+    extrapolation_factor = 1 - ramp
+    inv_freq = interpolation * (1 - extrapolation_factor) + extrapolation * extrapolation_factor
+    return inv_freq.cuda(), attention_scaling
+
+
+def rope_args(args):
+    """The trailing rope arguments of the qwen3_model* entry points: the inv_freq pointer (None = plain RoPE) and the
+    attention scaling, from args["rope"] = (inv_freq, scaling) when set (model_lib.yarn), else plain RoPE."""
+    inv_freq, scaling = args.get("rope", (None, 1.0))
+    return [inv_freq.data_ptr() if inv_freq is not None else None, scaling]
 
 
 def layer_pointers(w, name, num_layers):
@@ -72,7 +112,8 @@ def forward(lib, args, w, input_ids, positions, mask):
                           hidden_a.data_ptr(), hidden_b.data_ptr(), normed.data_ptr(), sublayer.data_ptr(), h1.data_ptr(),
                           q.data_ptr(), k.data_ptr(), v.data_ptr(), q_tmp.data_ptr(), k_tmp.data_ptr(), attn.data_ptr(),
                           mlp_h.data_ptr(), logits.data_ptr(),
-                          batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale)
+                          batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale,
+                          *rope_args(args))
     assert err == 0, f"CUDA error {err}"
     return logits
 
@@ -106,10 +147,12 @@ def step_buffers(args, batch, q_len):
 
 
 def model_scalars(args):
-    """hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale (the trailing arguments)."""
+    """hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale, rope inv_freq, rope scaling (the
+    trailing arguments)."""
     head_dim = args["head_dim"]
     return [args["hidden_size"], args["intermediate_size"], args["num_attention_heads"], args["num_key_value_heads"], head_dim,
-            args["vocab_size"], args["num_hidden_layers"], args["rms_norm_eps"], args["rope_theta"], head_dim ** -0.5]
+            args["vocab_size"], args["num_hidden_layers"], args["rms_norm_eps"], args["rope_theta"], head_dim ** -0.5,
+            *rope_args(args)]
 
 
 def head_weights(args, w):

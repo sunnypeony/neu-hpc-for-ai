@@ -19,6 +19,6 @@ extern "C" int qwen3_decoder_layer(const void* x, const void* input_norm_w, cons
                                (const long long*)positions, (const long long*)mask,
                                (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, (bf16*)out,
-                               batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale);
+                               batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, Rope{theta, nullptr, 1.0f}, scale);
     return finish_launches();
 }

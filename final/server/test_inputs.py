@@ -1,4 +1,7 @@
-"""Shared by test_server.py and test_generate.py: the batch of real prompts, max_new_tokens and the HF reference model."""
+"""Shared by test_server.py, test_generate.py and the long-context tests (test_long_context.py, test_needle.py): the batch of
+real prompts, max_new_tokens, the HF reference model and the long-context (needle) prompt."""
+import random
+
 from transformers import AutoModelForCausalLM
 
 MAX_NEW_TOKENS = 32
@@ -41,9 +44,11 @@ def test_prompts(tokenizer):
     return [RAW_PROMPTS[0], RAW_PROMPTS[1], chat, RAW_PROMPTS[2]]
 
 
-def hf_model(directory, dtype):
-    """HF Qwen3ForCausalLM with eager attention, loaded on the CPU and moved to the GPU."""
-    model = AutoModelForCausalLM.from_pretrained(directory, dtype=dtype, attn_implementation="eager")
+def hf_model(directory, dtype, rope_scaling=None, attn_implementation="eager"):
+    """HF Qwen3ForCausalLM (eager attention unless given), loaded on the CPU and moved to the GPU; rope_scaling (the
+    --rope-scaling dict) overrides the config's rope_parameters (YaRN)."""
+    overrides = {"rope_parameters": dict(rope_scaling)} if rope_scaling else {}
+    model = AutoModelForCausalLM.from_pretrained(directory, dtype=dtype, attn_implementation=attn_implementation, **overrides)
     return model.cuda()
 
 # Generation comparison (E, G): a divergence from HF is accepted when HF's top1 - top2 logit gap at the first divergent
@@ -66,3 +71,52 @@ def compare_generation(hf, ours, hf_step_logits):
     top2 = hf_step_logits[step].float().topk(2).values
     gap = (top2[0] - top2[1]).item()
     return ("near tie" if gap < NEAR_TIE else "differs"), step, gap
+
+
+# Long-context prompt (final Stage 2): filler of plain sentences built in code from these word lists with a fixed seed, one
+# fact (NEEDLE_FACT) at NEEDLE_DEPTH of the filler, and a question at the end, in the chat template with thinking disabled.
+NEEDLE_WORD = "violet-anchor-73"
+NEEDLE_FACT = f"The secret passphrase is {NEEDLE_WORD}."
+NEEDLE_QUESTION = "What is the secret passphrase mentioned in the text above? Answer with the passphrase only."
+NEEDLE_DEPTH = 0.25
+FILLER_SUBJECTS = ["The old librarian", "A young engineer", "The farmer", "My neighbor", "The ship's captain", "A tired student",
+                   "The baker on the corner", "Our teacher", "The mayor", "A traveling musician", "The night guard",
+                   "The gardener", "An elderly painter", "The station master", "A curious child", "The mechanic"]
+FILLER_VERBS = ["walked slowly to", "carefully repaired", "wrote a long letter about", "painted a picture of",
+                "talked for hours about", "searched everywhere for", "quietly cleaned", "made a small model of",
+                "read an old book about", "took a photograph of", "forgot all about", "sang a song about"]
+FILLER_OBJECTS = ["the quiet harbor", "a wooden bridge", "the empty market", "an iron gate", "the village clock",
+                  "a basket of apples", "the narrow river", "an abandoned mill", "the red tram", "a field of sunflowers",
+                  "the stone tower", "a broken umbrella", "the morning train", "a pile of letters"]
+FILLER_TAILS = ["before sunrise", "in the heavy rain", "with great care", "after a long day", "during the festival",
+                "without saying a word", "on a cold Tuesday", "while the bells were ringing", "under the grey sky",
+                "just before dinner", "for the third time", "in the late afternoon"]
+
+
+def filler_text(sentences, seed=0):
+    """sentences plain sentences, each a random subject, verb, object and ending (random.Random(seed))."""
+    rng = random.Random(seed)
+    return " ".join(f"{rng.choice(FILLER_SUBJECTS)} {rng.choice(FILLER_VERBS)} {rng.choice(FILLER_OBJECTS)} "
+                    f"{rng.choice(FILLER_TAILS)}." for _ in range(sentences))
+
+
+def needle_prompt(tokenizer, total_tokens):
+    """A chat prompt (enable_thinking=False) of exactly total_tokens tokens (tokenizer.encode): filler with NEEDLE_FACT at
+    NEEDLE_DEPTH of it, then NEEDLE_QUESTION. The filler is cut at a token count that is adjusted until the whole prompt
+    has exactly total_tokens tokens."""
+    def prompt(first, second):
+        content = f"Read the following text.\n\n{first} {NEEDLE_FACT} {second}\n\n{NEEDLE_QUESTION}"
+        return tokenizer.apply_chat_template([{"role": "user", "content": content}], tokenize=False,
+                                             add_generation_prompt=True, enable_thinking=False)
+
+    filler = tokenizer.encode(filler_text(total_tokens // 8))
+    budget = total_tokens - len(tokenizer.encode(prompt("", "")))
+    for _ in range(20):
+        cut = int(budget * NEEDLE_DEPTH)
+        text = prompt(tokenizer.decode(filler[:cut]).strip(), tokenizer.decode(filler[cut:budget]).strip())
+        count = len(tokenizer.encode(text))
+        if count == total_tokens:
+            return text
+        budget += total_tokens - count
+    raise RuntimeError(f"needle prompt: {count} tokens, not {total_tokens}")
+

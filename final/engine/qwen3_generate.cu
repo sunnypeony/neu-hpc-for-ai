@@ -177,7 +177,7 @@ std::vector<long long> next_tokens(const Model& m, const std::vector<std::vector
                        m.gate_w.data(), m.up_w.data(), m.down_w.data(), m.norm_w, m.lm_head_w,
                        hidden_a, hidden_b, normed, sublayer, h1, q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
                        batch, seq_len, m.hidden, m.inter, m.q_heads, m.kv_heads, m.head_dim, m.vocab, m.num_layers,
-                       m.eps, m.theta, m.scale);
+                       m.eps, Rope{m.theta, nullptr, 1.0f}, m.scale);
     int err = finish_launches();
     if (err != 0) {
         fprintf(stderr, "CUDA error %d\n", err);

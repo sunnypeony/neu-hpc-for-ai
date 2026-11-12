@@ -206,9 +206,12 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-steps", action="store_true")
     parser.add_argument("--num-kv-blocks", type=int, default=256)
+    # YaRN, e.g. '{"rope_type": "yarn", "factor": 4.0625, "original_max_position_embeddings": 32768, "rope_theta": 1000000}'
+    parser.add_argument("--rope-scaling", type=json.loads, default=None)
     args = parser.parse_args()
     # The model is loaded before the port opens, so /health answers only once it is ready.
-    server = Server(args.lib, args.model, args.log_steps, args.num_kv_blocks if args.mode in ("paged", "full") else 0)
+    server = Server(args.lib, args.model, args.log_steps, args.num_kv_blocks if args.mode in ("paged", "full") else 0,
+                    args.rope_scaling)
     waiting = queue.Queue()
     if args.mode == "full":
         engine = threading.Thread(target=run_continuous, args=(server, waiting, args.max_batch_size), daemon=True)

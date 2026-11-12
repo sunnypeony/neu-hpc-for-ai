@@ -154,6 +154,17 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     (`--workload-name`, `--only`, `--requests`, `--repeat`, `--rates`; ours also `--max-batch-size`, `--num-kv-blocks`); week_07's results in
     `week_07/benchmark/aiperf_results.md` (not copied); step log fields `iter` (iteration start to start) and `kv_tokens` / `kv_slots` (`Server.begin_iteration`,
     `end_iterations`, `kv_log`)
+  - Rope scaling (final Stage 2): `kernels/rope.cuh` `Rope {theta, inv_freq, scale}` replaces `theta` in every call sequence
+    (`launch_rope`, `launch_qkv`, the attention / decoder layer / model call sequences); `rope_kernel` takes theta, an inv_freq
+    table (head_dim / 2 fp32 values on the GPU; `nullptr` = plain RoPE, inv_freq computed in the kernel as before) and the
+    attention scaling applied to cos and sin in fp32 (1 for plain RoPE). The `extern "C"` entry points `qwen3_model`,
+    `qwen3_model_kv`, `qwen3_model_paged` and `qwen3_rope` take two more trailing arguments (inv_freq pointer, scaling); the
+    other module wrappers pass plain RoPE. `model_lib.yarn()` (HF's `_compute_yarn_parameters`, same ops and dtypes, bitwise
+    equal inv_freq) and `model_lib.rope_args()` (from `args["rope"]`, set by `Server(rope_scaling=...)`);
+    `test_inputs.hf_model(..., rope_scaling, attn_implementation)`; module test class `Qwen3RotaryEmbedding+yarn` in the RoPE
+    files (every value HF's YaRN computation reads stored as a module argument); long-context tests `server/test_long_context.py`
+    (about 40K vs HF sdpa), `server/test_needle.py` (131072, no HF reference), `modal_jobs/modal_long_context.py`, and the
+    needle prompt generator `test_inputs.needle_prompt`
   - Benchmark (week_04_05 Stage 10): `benchmark/benchmark.py`, `modal_jobs/modal_benchmark.py` (its results stay in `week_07/benchmark/benchmark_results.md`)
   - Shared by generators (week_04_05 Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from week_04_05 Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from week_04_05 Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
@@ -199,7 +210,12 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 ## Server
 - An OpenAI-compatible HTTP server implemented in Python (`server/http_server.py`, FastAPI + uvicorn); it uses the HF tokenizer
 - Start: `python -m server.http_server build/libqwen3_model.so <model> --mode baseline|kv|paged|full --max-batch-size 4 --port 8000 [--log-steps]
-  [--num-kv-blocks 256]`; the model (and in paged and full modes the block pool of `--num-kv-blocks` blocks) is loaded before the port opens
+  [--num-kv-blocks 256] [--rope-scaling '<json>']`; the model (and in paged and full modes the block pool of `--num-kv-blocks` blocks) is loaded
+  before the port opens
+- `--rope-scaling` (final Stage 2): YaRN in every mode, e.g. the weekly measurement's
+  `{"rope_type": "yarn", "factor": 4.0625, "original_max_position_embeddings": 32768, "rope_theta": 1000000}` (the JSON vLLM gets as
+  `rope_parameters`); default plain RoPE. `server/test_server.py` takes the same JSON as an optional 4th argument (applied to our
+  server and to every HF reference), `modal_jobs/modal_server.py` and `modal_jobs/modal_server_aiperf.py` take `--rope-scaling`
 - Modes: `baseline` (`Server.generate_ids`) and `kv` (`Server.generate_ids_kv`: one prefill over the padded prompts, then decode steps of one token per
   row at cache slot prompt_len + t, positions as in baseline) and `paged` (`Server.generate_ids_paged`: the KV cache in the block pool; prefill
   stores only the valid prompt tokens, blocks_for(prompt length) blocks per row; decode runs only the rows still generating and takes a new block
