@@ -16,7 +16,7 @@ Status values: Not started / In progress / PR opened / Merged.
 |---|---|---|---|---|
 | 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
 | 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | Merged |
-| 2 | final-stage-2-yarn | YaRN and long-context correctness | (see below) | PR opened |
+| 2 | final-stage-2-yarn | YaRN and long-context correctness | [#34](https://github.com/sunnypeony/neu-hpc-for-ai/pull/34) | PR opened |
 | 3 |  | Linear kernels (C4, C5) |  | Not started |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
