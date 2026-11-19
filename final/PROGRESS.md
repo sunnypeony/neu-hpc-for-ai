@@ -269,7 +269,8 @@ Status values: Not started / In progress / PR opened / Merged.
 - All 12 runs (6 workloads × 2 services, 20 configurations per service) finished with exit 0 and 0 request errors
 - Part 0 (TTFT and ITL within 10x of vLLM) is **not met**: ITL 19.5-39.7x (108 ms per token at one sequence against 3.4 ms),
   TTFT 10.8x (W1 ISL 128) to 69.5x (W5) without queueing and 377-675x at W6 10-80 req/s (ours saturates at 1.07 req/s);
-  request latency 31-44x where requests do not queue. The remaining work is C4, C5 (Stage 3) and C7, C3 (Stage 4)
+  request latency 31-44x where requests do not queue. Single request end to end (concurrency 1, 128 output tokens,
+  section "Single-request end-to-end latency" of the results file): 13.9-15.4 s against 0.44-0.48 s, 31.3-32.0x. The remaining work is C4, C5 (Stage 3) and C7, C3 (Stage 4)
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it

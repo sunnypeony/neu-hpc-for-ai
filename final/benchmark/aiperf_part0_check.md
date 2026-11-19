@@ -11,6 +11,24 @@ server started once; the 12 runs (6 workloads × 2 services) ran in parallel in 
 Part 0 target: TTFT and ITL within 10x of vLLM for any workload. **Not met**: ITL is 19.5–39.7x of vLLM in every
 configuration and TTFT 10.8–677x (the closest: W1 ISL 128, TTFT 10.8x).
 
+## Single-request end-to-end latency
+
+One request at a time (concurrency 1), measured end to end: from sending the request to receiving the last token
+(AIPerf `request_latency`), not split into TTFT and ITL. Output 128 tokens (ignore_eos), 32 measured requests per row
+(W1 and W2 c1, the same runs as the tables below). End-to-end speed = output tokens / request latency.
+
+| input → output | ours: latency avg / p50 / min / max (ms) | vLLM: latency avg / p50 / min / max (ms) | ratio (avg) | ours tok/s | vLLM tok/s |
+|---|---|---|---|---|---|
+| 128 → 128 (W1) | 13897.0 / 13896.5 / 13881.7 / 13915.6 | 443.3 / 441.4 / 439.7 / 454.1 | **31.3x** | 9.2 | 288.6 |
+| 512 → 128 (W1) | 14191.3 / 14187.9 / 14178.8 / 14222.4 | 450.0 / 448.7 / 447.7 / 459.5 | **31.5x** | 9.0 | 284.4 |
+| 2048 → 128 (W1) | 15351.1 / 15338.2 / 15310.7 / 15438.6 | 479.5 / 479.0 / 477.9 / 487.3 | **32.0x** | 8.3 | 266.9 |
+| 512 → 128 (W2 c1) | 14153.3 / 14148.0 / 14132.6 / 14199.0 | 451.1 / 450.3 / 448.6 / 457.1 | **31.4x** | 9.0 | 283.7 |
+
+A single request is about 31–32x slower end to end than on vLLM, so it is also outside 10x. The spread between
+requests is under 1 % on both services. Of our 13.9–15.4 s, the prefill (TTFT) takes 0.16 / 0.41 / 1.37 s and the 127
+decode steps the rest (about 108–110 ms each); for vLLM 15–39 ms and 3.4–3.5 ms. To reach 10x end to end on these
+requests (about 4.4–4.8 s), the decode step has to go below about 34 ms at ISL 128 / 512 and 27 ms at ISL 2048, if the prefill stays as it is.
+
 ## Services
 
 | service | command |
