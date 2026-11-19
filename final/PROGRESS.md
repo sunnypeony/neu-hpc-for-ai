@@ -19,7 +19,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 2 |  | YaRN and long-context correctness |  | Not started |
 | 3 |  | Linear kernels (C4, C5) |  | Not started |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
-| 5 |  | Part 0 check on every workload (10x) |  | Not started |
+| 5 | final-stage-5-part0-check | Part 0 check on every workload (10x) |  | In progress |
 | 6 |  | MoE module |  | Not started |
 | 7 |  | MoE model and server (single H200) |  | Not started |
 | 8 |  | All-to-all mock (Part 2) |  | Not started |
@@ -259,6 +259,17 @@ Status values: Not started / In progress / PR opened / Merged.
   bound with 32 CTAs on 132 SMs (0.24 waves) at 176 GB/s, each CTA reading its kv head's 32768 keys alone, with a 64-row query tile
   of which 1 row is valid: C7 and C3, Stage 4
 - Stage 1 work (C1, C2) is complete; the remaining gap to 10x is the linear kernels (C4, C5; Stage 3) and decode attention (C7, Stage 4)
+
+## Stage 5 output (check run before Stages 2-4)
+- 2026-11-19, Modal H200, Qwen3-4B, code at `0e6a374` (head of `final`, Stage 1 kernels; Stages 2-4 not done): AIPerf W1-W6 on
+  vLLM 0.32.0 and on our server `--mode full --max-batch-size 32 --num-kv-blocks 6400 --log-steps` (week_07's flags); no code
+  changed. Results and ratios in `benchmark/aiperf_part0_check.md`
+- W6 rates 0.1, 0.2, 0.3, 0.4, 10, 20, 40, 80 req/s for **both** services (week_07 used 0.1-0.4 for ours and 10-80 for vLLM;
+  here the union, so that every rate has a ratio), 64 requests per rate
+- All 12 runs (6 workloads × 2 services, 20 configurations per service) finished with exit 0 and 0 request errors
+- Part 0 (TTFT and ITL within 10x of vLLM) is **not met**: ITL 19.5-39.7x (108 ms per token at one sequence against 3.4 ms),
+  TTFT 10.8x (W1 ISL 128) to 69.5x (W5) without queueing and 377-675x at W6 10-80 req/s (ours saturates at 1.07 req/s);
+  request latency 31-44x where requests do not queue. The remaining work is C4, C5 (Stage 3) and C7, C3 (Stage 4)
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
