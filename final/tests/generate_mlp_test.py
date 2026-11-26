@@ -14,8 +14,9 @@ from schema import db
 
 # (hidden_size, intermediate_size): tile-aligned, not tile-aligned, several K tiles with a tail, Qwen3-4B.
 MODULE_SIZES = [(64, 128), (40, 104), (136, 328), (2560, 9728)]
-# (batch, seq_len) for every module.
-INPUT_SHAPES = [(1, 1), (1, 7), (2, 5), (3, 33)]
+# (batch, seq_len) for every module. m = batch * seq_len selects the tiles (kernels/linear.cuh): 1, 7, 10 the 16-row
+# decode tiles, 24 the 32-row decode tiles, 99 the prefill tiles.
+INPUT_SHAPES = [(1, 1), (1, 7), (2, 5), (4, 6), (3, 33)]
 
 torch.manual_seed(0)
 engine = db.connect(sys.argv[1])
