@@ -3,23 +3,56 @@
 #pragma once
 #include "common.cuh"
 
-constexpr int LINEAR_BM = 32;  // rows (tokens) per block
-constexpr int LINEAR_BN = 64;  // output features per block
-constexpr int LINEAR_BK = 64;  // reduction step
+// Tile configurations (BM rows x BN output features x BK reduction step), all measured or compiled in Stage 0 Step 11 /
+// Stage 3 (benchmark/slowdown_analysis.md, PROGRESS.md), chosen by the row count m. Every linear_kernel instantiation
+// has STACK 0 (cuobjdump -res-usage):
+// - m = 1: 1 x 16 x 64 (E4: 4x the blocks of the 64-wide tile)
+// - 2 <= m <= 16: BM = the smallest power of two >= m, 16 x 64
+// - 17 <= m <= 127: 32 x 16 x 64 (several row tiles)
+// - m >= 128: 128 x 128 x 64 (E5)
+// The reduction step is 64 everywhere, so every configuration adds the same fp32 partial sums in the same k order.
+constexpr int LINEAR_BK = 64;
+constexpr int LINEAR_LARGE_M = 128;
 
-// Grid: (ceil(m / LINEAR_BM), ceil(n / LINEAR_BN)).
+template <int BM_, int BN_, int BK_>
+struct LinearTiles {
+    static constexpr int BM = BM_, BN = BN_, BK = BK_;
+};
+
+// Calls launch(LinearTiles<BM, BN, BK>{}) with the linear_kernel configuration for m rows (see above).
+template <typename Launch>
+inline void with_linear_tiles(int m, Launch&& launch) {
+    if (m <= 1) {
+        launch(LinearTiles<1, 16, LINEAR_BK>{});
+    } else if (m <= 2) {
+        launch(LinearTiles<2, 16, LINEAR_BK>{});
+    } else if (m <= 4) {
+        launch(LinearTiles<4, 16, LINEAR_BK>{});
+    } else if (m <= 8) {
+        launch(LinearTiles<8, 16, LINEAR_BK>{});
+    } else if (m <= 16) {
+        launch(LinearTiles<16, 16, LINEAR_BK>{});
+    } else if (m < LINEAR_LARGE_M) {
+        launch(LinearTiles<32, 16, LINEAR_BK>{});
+    } else {
+        launch(LinearTiles<128, 128, LINEAR_BK>{});
+    }
+}
+
+// Grid: (ceil(m / BM), ceil(n / BN)).
+template <int BM, int BN, int BK>
 __tile_global__ void linear_kernel(const bf16* __restrict__ x, const bf16* __restrict__ w, bf16* __restrict__ y,
                                    int m, int n, int k) {
     x = ct::assume_aligned(x, 16_ic);
     w = ct::assume_aligned(w, 16_ic);
     y = ct::assume_aligned(y, 16_ic);
-    auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, k}}, ct::shape<LINEAR_BM, LINEAR_BK>{}};
-    auto w_view = ct::partition_view{ct::tensor_span{w, ct::extents{n, k}}, ct::shape<LINEAR_BN, LINEAR_BK>{}};
-    auto y_view = ct::partition_view{ct::tensor_span{y, ct::extents{m, n}}, ct::shape<LINEAR_BM, LINEAR_BN>{}};
+    auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, k}}, ct::shape<BM, BK>{}};
+    auto w_view = ct::partition_view{ct::tensor_span{w, ct::extents{n, k}}, ct::shape<BN, BK>{}};
+    auto y_view = ct::partition_view{ct::tensor_span{y, ct::extents{m, n}}, ct::shape<BM, BN>{}};
     auto [bm, bn, bz] = ct::bid();
 
-    auto acc = ct::zeros<ct::tile<float, ct::shape<LINEAR_BM, LINEAR_BN>>>();
-    int num_k = (k + LINEAR_BK - 1) / LINEAR_BK;
+    auto acc = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();
+    int num_k = (k + BK - 1) / BK;
     for (auto kb : ct::irange(0, num_k)) {
         auto x_tile = x_view.load_masked(bm, kb);
         auto w_tile = w_view.load_masked(bn, kb);
@@ -29,6 +62,9 @@ __tile_global__ void linear_kernel(const bf16* __restrict__ x, const bf16* __res
 }
 
 inline void launch_linear(const bf16* x, const bf16* w, bf16* y, int m, int n, int k) {
-    dim3 grid((m + LINEAR_BM - 1) / LINEAR_BM, (n + LINEAR_BN - 1) / LINEAR_BN);
-    linear_kernel<<<grid, 1>>>(x, w, y, m, n, k);
+    with_linear_tiles(m, [&](auto tiles) {
+        using T = decltype(tiles);
+        dim3 grid((m + T::BM - 1) / T::BM, (n + T::BN - 1) / T::BN);
+        linear_kernel<T::BM, T::BN, T::BK><<<grid, 1>>>(x, w, y, m, n, k);
+    });
 }
