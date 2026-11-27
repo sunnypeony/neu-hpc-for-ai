@@ -96,7 +96,7 @@ status, step, gap = compare_generation(hf_tokens, until_eos(seq.tokens, eos_toke
 e_ok = status != "differs"
 print(f"E: {'PASS' if e_ok else 'FAIL'} ({status})")
 if step is not None:
-    print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+    print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
 print(f"  HF ids:   {hf_tokens}")
 print(f"  ours ids: {until_eos(seq.tokens, eos_token_ids)}")
 print(f"needle word {NEEDLE_WORD!r} in ours: {NEEDLE_WORD in tokenizer.decode(seq.tokens)}, in HF: {NEEDLE_WORD in tokenizer.decode(hf_tokens)}")

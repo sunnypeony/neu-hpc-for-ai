@@ -52,17 +52,21 @@ def hf_model(directory, dtype, rope_scaling=None, attn_implementation="eager"):
     return model.cuda()
 
 # Generation comparison (E, G): a divergence from HF is accepted when HF's top1 - top2 logit gap at the first divergent
-# step is below NEAR_TIE; the comparison stops there. The top logits of Qwen3 are about 16-64, where one bf16 step is
+# step is at most NEAR_TIE (below or equal; final Stage 3); the comparison stops there. The top logits of Qwen3 are about 16-64, where one bf16 step is
 # 0.125-0.25; HF bf16 and this implementation round independently, so a gap within 2 of the larger steps is a tie.
 # (week_07 Stage 0: on the H100, HF bf16 flipped at a gap of 0.125 where the A10 run agreed with ours.)
 # Measured in Stage 0 on Qwen3-0.6B (prompt '北京是中国的'): gap 0.125 at the divergent step; max|ours - HF| over the
 # vocabulary at the steps of that row up to the divergence is 0.25-0.41.
+# final Stage 3 (user decision: a gap of exactly NEAR_TIE is a near tie): 40K long-context test (Qwen3-4B, YaRN), decode
+# step 7, ' above' against ' is': HF bf16 generate gap 0.5000 (36.75 / 36.25), HF bf16 single-forward gap 0.25, HF fp32 gap
+# 0.1474 (both pick ' above'); ours an exact tie at 37.0 (argmax takes ' is'); max|ours - fp32| 0.4322 against 0.8746 for
+# HF bf16, L ratio 0.494.
 NEAR_TIE = 0.5
 
 
 def compare_generation(hf, ours, hf_step_logits):
     """Compare token ids up to and including the first eos (hf, ours) given HF's logits of every step (steps x vocab).
-    Returns (status, step, gap): "same"; "near tie" (diverge at step with HF gap < NEAR_TIE: pass); "differs" (fail)."""
+    Returns (status, step, gap): "same"; "near tie" (diverge at step with HF gap <= NEAR_TIE: pass); "differs" (fail)."""
     if hf == ours:
         return "same", None, None
     step = 0
@@ -70,7 +74,7 @@ def compare_generation(hf, ours, hf_step_logits):
         step += 1
     top2 = hf_step_logits[step].float().topk(2).values
     gap = (top2[0] - top2[1]).item()
-    return ("near tie" if gap < NEAR_TIE else "differs"), step, gap
+    return ("near tie" if gap <= NEAR_TIE else "differs"), step, gap
 
 
 # Long-context prompt (final Stage 2): filler of plain sentences built in code from these word lists with a fixed seed, one

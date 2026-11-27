@@ -158,7 +158,7 @@ if mode == "full":
         print(f"E request {k} ({len(seq.prompt_ids)} prompt tokens, max_tokens {max_tokens}, joins at iteration "
               f"{FULL_JOIN_EVERY * k}): {'PASS' if status != 'differs' and ended else 'FAIL'} ({status})  {len(seq.tokens)} tokens")
         if step is not None:
-            print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+            print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
         for t, ours in enumerate(seq.logits):
             ratio = (ours - fp32_steps[t]).abs().max().item() / (bf16_steps[t] - fp32_steps[t]).abs().max().item()
             l_ok = l_ok and ratio <= 2
@@ -181,7 +181,7 @@ for row in range(len(prompts)):
     print(f"  HF:     {hf_text!r}")
     print(f"  ours:   {our_texts[row]!r}")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
 print(f"generation steps: HF {hf_tokens.shape[1]}, ours {our_tokens.shape[1]}")
 
 # L: HF logits of every step given our tokens; a row is compared at the steps up to and including its first eos.

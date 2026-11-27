@@ -6,8 +6,10 @@
 #pragma once
 #include "linear.cuh"
 
-// h = silu(x @ wg^T) * (x @ wu^T). x: (m, hidden), wg/wu: (inter, hidden), h: (m, inter). Same tiling as linear_kernel.
-// Grid: (ceil(m / LINEAR_BM), ceil(inter / LINEAR_BN)).
+// h = silu(x @ wg^T) * (x @ wu^T). x: (m, hidden), wg/wu: (inter, hidden), h: (m, inter). Same tiling as linear_kernel
+// (the configuration for m from with_linear_tiles).
+// Grid: (ceil(m / BM), ceil(inter / BN)).
+template <int BM, int BN, int BK>
 __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16* __restrict__ wg,
                                          const bf16* __restrict__ wu, bf16* __restrict__ h,
                                          int m, int inter, int hidden) {
@@ -15,15 +17,15 @@ __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16*
     wg = ct::assume_aligned(wg, 16_ic);
     wu = ct::assume_aligned(wu, 16_ic);
     h = ct::assume_aligned(h, 16_ic);
-    auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, hidden}}, ct::shape<LINEAR_BM, LINEAR_BK>{}};
-    auto wg_view = ct::partition_view{ct::tensor_span{wg, ct::extents{inter, hidden}}, ct::shape<LINEAR_BN, LINEAR_BK>{}};
-    auto wu_view = ct::partition_view{ct::tensor_span{wu, ct::extents{inter, hidden}}, ct::shape<LINEAR_BN, LINEAR_BK>{}};
-    auto h_view = ct::partition_view{ct::tensor_span{h, ct::extents{m, inter}}, ct::shape<LINEAR_BM, LINEAR_BN>{}};
+    auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, hidden}}, ct::shape<BM, BK>{}};
+    auto wg_view = ct::partition_view{ct::tensor_span{wg, ct::extents{inter, hidden}}, ct::shape<BN, BK>{}};
+    auto wu_view = ct::partition_view{ct::tensor_span{wu, ct::extents{inter, hidden}}, ct::shape<BN, BK>{}};
+    auto h_view = ct::partition_view{ct::tensor_span{h, ct::extents{m, inter}}, ct::shape<BM, BN>{}};
     auto [bm, bn, bz] = ct::bid();
 
-    auto gate = ct::zeros<ct::tile<float, ct::shape<LINEAR_BM, LINEAR_BN>>>();
-    auto up = ct::zeros<ct::tile<float, ct::shape<LINEAR_BM, LINEAR_BN>>>();
-    int num_k = (hidden + LINEAR_BK - 1) / LINEAR_BK;
+    auto gate = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();
+    auto up = ct::zeros<ct::tile<float, ct::shape<BM, BN>>>();
+    int num_k = (hidden + BK - 1) / BK;
     for (auto kb : ct::irange(0, num_k)) {
         auto x_tile = x_view.load_masked(bm, kb);
         auto wg_tile = wg_view.load_masked(bn, kb);
@@ -35,10 +37,32 @@ __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16*
     h_view.store_masked(ct::element_cast<bf16>(silu * up), bm, bn);
 }
 
+// gate_up_silu_kernel configurations for m rows (the two accumulators spill at 4 x 16 and 8 x 16, so 3 <= m <= 16 uses
+// 16 x 16): m = 1: 1 x 16 x 64; m = 2: 2 x 16 x 64; 3 <= m <= 16: 16 x 16 x 64; 17 <= m <= 127: 32 x 16 x 64; m >= 128:
+// 128 x 128 x 64. STACK 0 except 128 x 128 x 64 (512 bytes per thread; known limitation, kept because E5 measured it
+// 2.26x faster than the 32 x 64 x 64 tile on P4K).
+template <typename Launch>
+inline void with_gate_up_tiles(int m, Launch&& launch) {
+    if (m <= 1) {
+        launch(LinearTiles<1, 16, LINEAR_BK>{});
+    } else if (m <= 2) {
+        launch(LinearTiles<2, 16, LINEAR_BK>{});
+    } else if (m <= 16) {
+        launch(LinearTiles<16, 16, LINEAR_BK>{});
+    } else if (m < LINEAR_LARGE_M) {
+        launch(LinearTiles<32, 16, LINEAR_BK>{});
+    } else {
+        launch(LinearTiles<128, 128, LINEAR_BK>{});
+    }
+}
+
 // h is a caller-allocated (m, inter) bf16 scratch buffer.
 inline void launch_qwen3_mlp(const bf16* x, const bf16* gate_w, const bf16* up_w, const bf16* down_w, bf16* h, bf16* out,
                              int m, int hidden, int inter) {
-    dim3 grid_up((m + LINEAR_BM - 1) / LINEAR_BM, (inter + LINEAR_BN - 1) / LINEAR_BN);
-    gate_up_silu_kernel<<<grid_up, 1>>>(x, gate_w, up_w, h, m, inter, hidden);
+    with_gate_up_tiles(m, [&](auto tiles) {
+        using T = decltype(tiles);
+        dim3 grid((m + T::BM - 1) / T::BM, (inter + T::BN - 1) / T::BN);
+        gate_up_silu_kernel<T::BM, T::BN, T::BK><<<grid, 1>>>(x, gate_w, up_w, h, m, inter, hidden);
+    });
     launch_linear(h, down_w, out, m, hidden, inter);
 }

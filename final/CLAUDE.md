@@ -199,7 +199,7 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   staggered arrivals, every request against HF on its prompt alone): the logits of every step (within tolerance; for one forward, the error of this implementation vs HF fp32 does not
   exceed 2 times that of HF bf16 vs fp32) and the token ids of `generate(do_sample=False)` (and the decoded text)
 - Near-tie rule for generation comparisons (week_07 Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
-  is below `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation), and the sequence is compared only up to that step; use
+  is below or equal to `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation; equality accepted from final Stage 3), and the sequence is compared only up to that step; use
   `test_inputs.compare_generation` in every new generation test
 - Long-context correctness: up to 32768 positions, compare with HF eager as for every other test; beyond
   32768 (where YaRN is active), compare the logits with HF `attn_implementation="sdpa"` at about 40K tokens;
