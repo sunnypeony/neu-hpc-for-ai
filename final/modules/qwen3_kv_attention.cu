@@ -13,6 +13,6 @@ extern "C" int qwen3_kv_attention(const void* x, const void* q_w, const void* k_
                               (const bf16*)q_norm_w, (const bf16*)k_norm_w, (const long long*)positions, (const long long*)mask,
                               (bf16*)k_cache, (bf16*)v_cache, (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp,
                               (bf16*)attn, (bf16*)out, batch, q_len, start, max_len, hidden, q_heads, kv_heads, head_dim,
-                              eps, theta, scale);
+                              eps, Rope{theta, nullptr, 1.0f}, scale);
     return finish_launches();
 }

@@ -2,7 +2,8 @@
 // (model_lib.py). The embedding kernel and the call sequence are in model.cuh.
 #include "model.cuh"
 
-// Arguments as in launch_qwen3_model (model.cuh). Returns a cudaError_t value; 0 means success.
+// Arguments as in launch_qwen3_model (model.cuh); theta, rope_inv_freq and rope_scale form its Rope (rope.cuh:
+// rope_inv_freq = nullptr and rope_scale = 1 for plain RoPE). Returns a cudaError_t value; 0 means success.
 extern "C" int qwen3_model(const void* input_ids, const void* positions, const void* mask, const void* embed_w,
                            const void* const* input_norm_w, const void* const* post_norm_w,
                            const void* const* q_w, const void* const* k_w, const void* const* v_w, const void* const* o_w,
@@ -12,11 +13,12 @@ extern "C" int qwen3_model(const void* input_ids, const void* positions, const v
                            void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                            void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                            int batch, int seq_len, int hidden, int inter, int q_heads, int kv_heads, int head_dim,
-                           int vocab, int num_layers, float eps, float theta, float scale) {
+                           int vocab, int num_layers, float eps, float theta, float scale,
+                           const void* rope_inv_freq, float rope_scale) {
     launch_qwen3_model(input_ids, positions, mask, embed_w, input_norm_w, post_norm_w, q_w, k_w, v_w, o_w, q_norm_w, k_norm_w,
                        gate_w, up_w, down_w, norm_w, lm_head_w, hidden_a, hidden_b, normed, sublayer, h1,
                        q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
-                       batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale);
+                       batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, Rope{theta, (const float*)rope_inv_freq, rope_scale}, scale);
     return finish_launches();
 }
 
@@ -30,12 +32,13 @@ extern "C" int qwen3_model_kv(const void* input_ids, const void* positions, cons
                               void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                               void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                               int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads, int kv_heads,
-                              int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+                              int head_dim, int vocab, int num_layers, float eps, float theta, float scale,
+                              const void* rope_inv_freq, float rope_scale) {
     launch_qwen3_model_kv(input_ids, positions, mask, embed_w, input_norm_w, post_norm_w, q_w, k_w, v_w, o_w, q_norm_w,
                           k_norm_w, gate_w, up_w, down_w, norm_w, lm_head_w, k_caches, v_caches, hidden_a, hidden_b, normed,
                           sublayer, h1, q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
                           batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps,
-                          theta, scale);
+                          Rope{theta, (const float*)rope_inv_freq, rope_scale}, scale);
     return finish_launches();
 }
 
@@ -50,11 +53,12 @@ extern "C" int qwen3_model_paged(const void* input_ids, const void* positions, c
                                  void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                  void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                                  int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter, int q_heads,
-                                 int kv_heads, int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+                                 int kv_heads, int head_dim, int vocab, int num_layers, float eps, float theta, float scale,
+                                 const void* rope_inv_freq, float rope_scale) {
     launch_qwen3_model_paged(input_ids, positions, q_mask, block_table, seq_lens, embed_w, input_norm_w, post_norm_w,
                              q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, gate_w, up_w, down_w, norm_w, lm_head_w, k_pools, v_pools,
                              hidden_a, hidden_b, normed, sublayer, h1, q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
                              batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim, vocab,
-                             num_layers, eps, theta, scale);
+                             num_layers, eps, Rope{theta, (const float*)rope_inv_freq, rope_scale}, scale);
     return finish_launches();
 }

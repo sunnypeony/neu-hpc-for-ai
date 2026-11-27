@@ -56,11 +56,11 @@ inline void launch_qwen3_decoder_layer(const bf16* x, const bf16* input_norm_w, 
                                        bf16* normed, bf16* sublayer, bf16* h1,
                                        bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* mlp_h, bf16* out,
                                        int batch, int seq_len, int hidden, int inter, int q_heads, int kv_heads, int head_dim,
-                                       float eps, float theta, float scale) {
+                                       float eps, Rope rope, float scale) {
     launch_decoder_layer_with(x, input_norm_w, post_norm_w, gate_w, up_w, down_w, normed, sublayer, h1, mlp_h, out,
                               batch * seq_len, hidden, inter, eps, [&](const bf16* in, bf16* attn_out) {
         launch_qwen3_attention(in, q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, positions, mask, q, k, v, q_tmp, k_tmp, attn,
-                               attn_out, batch, seq_len, hidden, q_heads, kv_heads, head_dim, eps, theta, scale);
+                               attn_out, batch, seq_len, hidden, q_heads, kv_heads, head_dim, eps, rope, scale);
     });
 }
 
@@ -75,12 +75,12 @@ inline void launch_qwen3_decoder_layer_kv(const bf16* x, const bf16* input_norm_
                                           bf16* normed, bf16* sublayer, bf16* h1,
                                           bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* mlp_h, bf16* out,
                                           int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads,
-                                          int kv_heads, int head_dim, float eps, float theta, float scale) {
+                                          int kv_heads, int head_dim, float eps, Rope rope, float scale) {
     launch_decoder_layer_with(x, input_norm_w, post_norm_w, gate_w, up_w, down_w, normed, sublayer, h1, mlp_h, out,
                               batch * q_len, hidden, inter, eps, [&](const bf16* in, bf16* attn_out) {
         launch_qwen3_attention_kv(in, q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, positions, mask, k_cache, v_cache,
                                   q, k, v, q_tmp, k_tmp, attn, attn_out,
-                                  batch, q_len, start, max_len, hidden, q_heads, kv_heads, head_dim, eps, theta, scale);
+                                  batch, q_len, start, max_len, hidden, q_heads, kv_heads, head_dim, eps, rope, scale);
     });
 }
 
@@ -95,11 +95,11 @@ inline void launch_qwen3_decoder_layer_paged(const bf16* x, const bf16* input_no
                                              bf16* normed, bf16* sublayer, bf16* h1,
                                              bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* mlp_h, bf16* out,
                                              int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter,
-                                             int q_heads, int kv_heads, int head_dim, float eps, float theta, float scale) {
+                                             int q_heads, int kv_heads, int head_dim, float eps, Rope rope, float scale) {
     launch_decoder_layer_with(x, input_norm_w, post_norm_w, gate_w, up_w, down_w, normed, sublayer, h1, mlp_h, out,
                               batch * q_len, hidden, inter, eps, [&](const bf16* in, bf16* attn_out) {
         launch_qwen3_attention_paged(in, q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, positions, q_mask, block_table, seq_lens,
                                      k_pool, v_pool, q, k, v, q_tmp, k_tmp, attn, attn_out, batch, q_len, num_blocks,
-                                     max_blocks, hidden, q_heads, kv_heads, head_dim, eps, theta, scale);
+                                     max_blocks, hidden, q_heads, kv_heads, head_dim, eps, rope, scale);
     });
 }

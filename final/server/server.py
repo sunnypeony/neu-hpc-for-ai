@@ -71,16 +71,19 @@ def until_eos(tokens, eos_token_ids):
 
 
 class Server:
-    def __init__(self, lib_path, model_name, log_steps=False, num_kv_blocks=0):
+    def __init__(self, lib_path, model_name, log_steps=False, num_kv_blocks=0, rope_scaling=None):
         # log_steps: print one line per generation step (prefill or decode, sequences still running, time of the step,
         # total time of the iteration, KV blocks and tokens / slots in use). num_kv_blocks: size of the block pool of the
-        # paged and full modes (0: no pool).
+        # paged and full modes (0: no pool). rope_scaling: the YaRN parameters (dict, the --rope-scaling JSON) or None for
+        # plain RoPE; applied in every mode through model_lib.rope_args.
         self.log_steps = log_steps
         self.pending_lines = []
         self.iteration_began = 0.0
         directory = checkpoint_dir(model_name)
         self.lib = model_lib.load(lib_path)
         self.config = json.loads((directory / "config.json").read_text())
+        if rope_scaling:
+            self.config["rope"] = model_lib.yarn(self.config["head_dim"], rope_scaling)
         generation_config = GenerationConfig.from_pretrained(directory)
         self.eos_token_ids = generation_config.eos_token_id
         self.pad_token_id = generation_config.pad_token_id

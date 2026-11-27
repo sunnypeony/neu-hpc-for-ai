@@ -8,7 +8,7 @@ Run from final/:
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name W2 \\
         --max-batch-size 32 --num-kv-blocks 6000 [--only c8] [--requests 16] [--repeat 3] [--rates 0.5,1,2 for W6]
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name long128k \
-        --max-batch-size 1 --num-kv-blocks 2100 --requests 1 --warmup 0                  # weekly long-context measurement
+        --max-batch-size 1 --num-kv-blocks 2100 --rope-scaling '<json>'                  # weekly long-context measurement
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name sweep \
         --max-batch-size 1 --num-kv-blocks 2100 [--timeout 14400]                         # TTFT scaling sweep
 """
@@ -35,10 +35,10 @@ def tee(lines, log):
 
 
 @app.function(gpu=GPU, timeout=WORKLOAD_TIMEOUT, volumes={HF_HOME: hf_cache})
-def run(model, mode, log_steps, max_batch_size, num_kv_blocks, configs):
+def run(model, mode, log_steps, max_batch_size, num_kv_blocks, configs, rope_scaling):
     lib = compile_module("model")
     subprocess.run([AIPERF, "--version"])
-    command = server_command(lib, model, mode, log_steps, num_kv_blocks, max_batch_size)
+    command = server_command(lib, model, mode, log_steps, num_kv_blocks, max_batch_size, rope_scaling)
     print(" ".join(command), flush=True)
     with open(SERVER_LOG, "w") as log:
         # The server's output goes to SERVER_LOG (cut per configuration by run_configs) and, line by line as it is
@@ -56,10 +56,13 @@ def run(model, mode, log_steps, max_batch_size, num_kv_blocks, configs):
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-0.6B", mode: str = "baseline", log_steps: bool = False, workload_name: str = "smoke",
          max_batch_size: int = CONCURRENCY, num_kv_blocks: int = 0, only: str = "", requests: int = 0, repeat: int = 1,
-         rates: str = "", warmup: int = -1, timeout: int = 0):
+         rates: str = "", warmup: int = -1, timeout: int = 0, rope_scaling: str = ""):
     configs = workload(workload_name, rates, only, requests, repeat, warmup)
     # timeout: the Modal timeout of this run in seconds (at most 24 hours); 0: 1 hour for the long-context workloads
     # (LONG_TIMEOUTS), WORKLOAD_TIMEOUT for the others.
     timeout = timeout or LONG_TIMEOUTS.get(workload_name, WORKLOAD_TIMEOUT)
-    results = run.with_options(timeout=timeout).remote(model, mode, log_steps, max_batch_size, num_kv_blocks, configs)
-    raise SystemExit(save(results, f"ours-{mode}-{model.split('/')[-1]}/{workload_name}"))
+    results = run.with_options(timeout=timeout).remote(model, mode, log_steps, max_batch_size, num_kv_blocks, configs,
+                                                       rope_scaling)
+    # The results of a run with rope scaling go to ours-<mode>-yarn-<model>.
+    name = f"ours-{mode}{'-yarn' if rope_scaling else ''}-{model.split('/')[-1]}"
+    raise SystemExit(save(results, f"{name}/{workload_name}"))

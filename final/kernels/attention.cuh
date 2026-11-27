@@ -301,7 +301,7 @@ inline void launch_attention(const bf16* q, const bf16* k, const bf16* v, const 
 // The projections write q, k; the norms write q_tmp, k_tmp; RoPE writes back into q, k; v is v_proj's output.
 inline void launch_qkv(const bf16* x, const bf16* q_w, const bf16* k_w, const bf16* v_w, const bf16* q_norm_w,
                        const bf16* k_norm_w, const long long* positions, bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp,
-                       int tokens, int hidden, int q_heads, int kv_heads, int head_dim, float eps, float theta) {
+                       int tokens, int hidden, int q_heads, int kv_heads, int head_dim, float eps, Rope rope) {
     int q_dim = q_heads * head_dim;
     int kv_dim = kv_heads * head_dim;
     launch_linear(x, q_w, q, tokens, q_dim, hidden);
@@ -309,8 +309,8 @@ inline void launch_qkv(const bf16* x, const bf16* q_w, const bf16* k_w, const bf
     launch_linear(x, v_w, v, tokens, kv_dim, hidden);
     launch_rmsnorm(q, q_norm_w, q_tmp, tokens * q_heads, head_dim, eps);
     launch_rmsnorm(k, k_norm_w, k_tmp, tokens * kv_heads, head_dim, eps);
-    launch_rope(q_tmp, positions, q, tokens, q_heads, head_dim, theta);
-    launch_rope(k_tmp, positions, k, tokens, kv_heads, head_dim, theta);
+    launch_rope(q_tmp, positions, q, tokens, q_heads, head_dim, rope);
+    launch_rope(k_tmp, positions, k, tokens, kv_heads, head_dim, rope);
 }
 
 // x: (batch, seq_len, hidden); positions, mask: (batch, seq_len) int64; out: (batch, seq_len, hidden).
@@ -319,10 +319,10 @@ inline void launch_qwen3_attention(const bf16* x, const bf16* q_w, const bf16* k
                                    const bf16* q_norm_w, const bf16* k_norm_w, const long long* positions, const long long* mask,
                                    bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* out,
                                    int batch, int seq_len, int hidden, int q_heads, int kv_heads, int head_dim,
-                                   float eps, float theta, float scale) {
+                                   float eps, Rope rope, float scale) {
     int tokens = batch * seq_len;
     launch_qkv(x, q_w, k_w, v_w, q_norm_w, k_norm_w, positions, q, k, v, q_tmp, k_tmp, tokens, hidden, q_heads, kv_heads,
-               head_dim, eps, theta);
+               head_dim, eps, rope);
     launch_attention(q, k, v, mask, attn, batch, seq_len, q_heads, kv_heads, head_dim, scale);
     launch_linear(attn, o_w, out, tokens, hidden, q_heads * head_dim);
 }
@@ -336,10 +336,10 @@ inline void launch_qwen3_attention_kv(const bf16* x, const bf16* q_w, const bf16
                                       bf16* k_cache, bf16* v_cache,
                                       bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* out,
                                       int batch, int q_len, int start, int max_len, int hidden, int q_heads, int kv_heads,
-                                      int head_dim, float eps, float theta, float scale) {
+                                      int head_dim, float eps, Rope rope, float scale) {
     int tokens = batch * q_len;
     launch_qkv(x, q_w, k_w, v_w, q_norm_w, k_norm_w, positions, q, k, v, q_tmp, k_tmp, tokens, hidden, q_heads, kv_heads,
-               head_dim, eps, theta);
+               head_dim, eps, rope);
     launch_kv_store(k, k_cache, batch, q_len, kv_heads, head_dim, start, max_len);
     launch_kv_store(v, v_cache, batch, q_len, kv_heads, head_dim, start, max_len);
     launch_kv_attention(q, k_cache, v_cache, mask, attn, batch, q_len, start + q_len, max_len, q_heads, kv_heads, head_dim, scale);
@@ -356,10 +356,10 @@ inline void launch_qwen3_attention_paged(const bf16* x, const bf16* q_w, const b
                                          bf16* k_pool, bf16* v_pool,
                                          bf16* q, bf16* k, bf16* v, bf16* q_tmp, bf16* k_tmp, bf16* attn, bf16* out,
                                          int batch, int q_len, int num_blocks, int max_blocks, int hidden, int q_heads,
-                                         int kv_heads, int head_dim, float eps, float theta, float scale) {
+                                         int kv_heads, int head_dim, float eps, Rope rope, float scale) {
     int tokens = batch * q_len;
     launch_qkv(x, q_w, k_w, v_w, q_norm_w, k_norm_w, positions, q, k, v, q_tmp, k_tmp, tokens, hidden, q_heads, kv_heads,
-               head_dim, eps, theta);
+               head_dim, eps, rope);
     launch_paged_store(k, k_pool, block_table, positions, q_mask, batch, q_len, kv_heads, head_dim, num_blocks, max_blocks);
     launch_paged_store(v, v_pool, block_table, positions, q_mask, batch, q_len, kv_heads, head_dim, num_blocks, max_blocks);
     launch_paged_attention(q, k_pool, v_pool, block_table, seq_lens, positions, q_mask, attn, batch, q_len, num_blocks,

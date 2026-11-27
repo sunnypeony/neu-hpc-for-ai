@@ -15,8 +15,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | Stage | Branch | Content | PR | Status |
 |---|---|---|---|---|
 | 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
-| 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | PR opened |
-| 2 |  | YaRN and long-context correctness |  | Not started |
+| 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | Merged |
+| 2 | final-stage-2-yarn | YaRN and long-context correctness | [#34](https://github.com/sunnypeony/neu-hpc-for-ai/pull/34) | PR opened |
 | 3 |  | Linear kernels (C4, C5) |  | Not started |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
@@ -259,6 +259,97 @@ Status values: Not started / In progress / PR opened / Merged.
   bound with 32 CTAs on 132 SMs (0.24 waves) at 176 GB/s, each CTA reading its kv head's 32768 keys alone, with a 64-row query tile
   of which 1 row is valid: C7 and C3, Stage 4
 - Stage 1 work (C1, C2) is complete; the remaining gap to 10x is the linear kernels (C4, C5; Stage 3) and decode attention (C7, Stage 4)
+
+## Stage 2 output
+- HF reference (transformers 5.20.1, `modeling_rope_utils._compute_yarn_parameters`, `Qwen3RotaryEmbedding`), with the override
+  `{"rope_type": "yarn", "factor": 4.0625, "original_max_position_embeddings": 32768, "rope_theta": 1000000}`:
+  - pos_freqs = base ** (arange(0, d, 2).float() / d) (fp32); extrapolation = 1 / pos_freqs, interpolation = 1 / (factor * pos_freqs);
+    correction dims find_correction_dim(r) = d ln(original / (2 pi r)) / (2 ln base) for r = beta_fast 32 and beta_slow 1 (defaults),
+    `truncate` default True: low = floor, high = ceil, clamped to [0, d - 1]; ramp = clamp((i - low) / (high - low), 0, 1) over
+    i = 0 .. d/2 - 1 (fp32); inv_freq = interpolation * ramp + extrapolation * (1 - ramp) (fp32): i <= low keeps the original frequency,
+    i >= high is divided by factor
+  - Qwen3-4B (d 128, base 1e6): correction dims 23.596 / 39.651 -> low 23, high 40 (as expected); inv_freq ratio plain / YaRN 1 for
+    i <= 23, 1.0464 at 24, 1.5498 at 31, 3.4424 at 39, 4.0625 from 40. Small test configuration (d 64, base 1e4): 17.70 / 29.74 -> 17, 30
+  - attention scaling 0.1 ln(factor) + 1 = 1.1401798547655857 (as expected; attention_factor, mscale, mscale_all_dim not given)
+  - fields read: rope_parameters (rope_type, rope_theta, factor, original_max_position_embeddings, beta_fast, beta_slow, truncate,
+    attention_factor, mscale, mscale_all_dim, partial_rotary_factor), head_dim; max_position_embeddings only when factor is None.
+    40960 (or 131072) changes nothing: HF only warns that max_position_embeddings / original (1.25) differs from factor;
+    `dynamic_rope_update` acts only on "dynamic" / "longrope", not on yarn
+  - precision: inv_freq fp32; angle = position.float() * inv_freq (fp32); cos / sin fp32, times the attention scaling (fp32), then
+    rounded to bf16; apply_rotary_pos_emb in bf16 (q * cos and rotate_half(q) * sin rounded, then their sum). Our kernel: the same
+    fp32 inv_freq table (bitwise equal, `model_lib.yarn`), fp32 angle, cos / sin times the scaling in fp32, rotation in fp32, one bf16
+    rounding (the plain RoPE kernel's precision since week_04_05; the difference is covered by the TOL derivation)
+- Implementation: `kernels/rope.cuh` `Rope {theta, inv_freq, scale}`; `rope_kernel` loads the inv_freq table when given (else the old
+  in-kernel theta^(-2i/d)) and multiplies cos / sin by scale; `Rope` replaces `theta` in `launch_qkv` and every attention / layer / model
+  call sequence; `qwen3_model`, `qwen3_model_kv`, `qwen3_model_paged`, `qwen3_rope` take (inv_freq, scale); the other module wrappers and
+  `engine/qwen3_generate.cu` pass plain RoPE; `model_lib.yarn()` / `rope_args()`; `Server(rope_scaling=...)`, `--rope-scaling` in
+  `http_server.py`, `test_server.py` (4th argument), `modal_server.py`, `modal_server_aiperf.py`, `modal_common.server_command`
+- Plain RoPE unchanged bitwise (scratch check, Stage 1 library built from `final` next to the new one): RoPE kernel outputs (d 128 and 64,
+  positions 0-299, 40900-40999, 131071, 131327) and the logits of a 150-token paged prefill, 3 decode steps and a baseline forward on
+  Qwen3-0.6B and Qwen3-4B: all `torch.equal`
+- RoPE module test: `Qwen3RotaryEmbedding` 8 / 8 (3.125e-2, unchanged; the 8 cases byte-identical to Stage 1's database), new class
+  `Qwen3RotaryEmbedding+yarn` 6 / 6 (max abs error 3.125e-2): Qwen3-4B sizes and d 64 / base 1e4, positions 0, 1, 2, 32766-32769,
+  40959-40961, 65536, 131071, 131072, 131326, 131327; a batch of 3 with left padding (pad position 0) before 32763-32772, 40955-40960 and
+  131312-131327; 64 positions 40928-40991. Module arguments: head_dim, rope_theta, rope_type, factor, original_max_position_embeddings,
+  beta_fast, beta_slow, truncate (no schema change: the existing bool / int / real / text columns)
+- TOL derivation `Qwen3RotaryEmbedding+yarn` (CPU replay of the kernel numerics, analysis script not committed): replay vs HF 2^-6.22
+  (case 11: d 128, positions 40928-40991, output k, head 4, position 40983, column 43), HF vs fp32 2^-6.24 (the same element), replay vs
+  fp32 2^-8.32 (case 9: q, head 22, position 32767, column 123); below 2 x HF vs fp32; TOL = 2^-5 as for plain RoPE (margin 2.4x)
+- End-to-end with `--rope-scaling` (HF eager with the same override), Modal H200: all PASS
+
+  | Model, mode | D (ours / HF bf16) | E (near ties: step, gap) | L worst | Peak memory |
+  |---|---|---|---|---|
+  | 0.6B baseline / kv | 0.796 | 4 / 4 (prompts 0, 1, 3: steps 7, 24, 12; gaps 0, 0.0625, 0.0625) | step 4, 1.102 | 1.56 / 1.51 GiB |
+  | 0.6B paged | 0.796 | 4 / 4 (prompts 1, 3: gaps 0, 0.0625) | step 22, 1.055 | 1.95 GiB |
+  | 0.6B full | 0.796 | 7 / 7 (requests 1, 3, 4, 5: gaps 0, 0.0625, 0, 0.125) | request 3 step 4, 1.168 | 1.95 GiB |
+  | 4B paged | 0.603 | 4 / 4 identical | step 17, 1.218 | 8.22 GiB |
+  | 4B full | 0.603 | 7 / 7 (requests 4, 5: gaps 0.125, 0.25) | request 3 step 17, 1.378 | 8.22 GiB |
+
+  (YaRN changes the model at every position: the attention scaling 1.14 and the interpolated low frequencies, so these numbers are not
+  comparable with the plain-RoPE ones.)
+- Regression without rope scaling: identical to Stage 1 in every number (table below)
+
+  | Test | Stage 2 | Stage 1 |
+  |---|---|---|
+  | MLP / RMSNorm / RoPE | 16 / 16 (3.906e-3) / 22 / 22 (6.250e-2) / 8 / 8 (3.125e-2) | same |
+  | `eager_attention_forward` / `Qwen3Attention` / `Qwen3DecoderLayer` / `Qwen3ForCausalLM` | 15 / 15 (1.953e-2) / 10 / 10 (9.766e-3) / 15 / 15 (1.250e-1) / 10 / 10 (2.500) | same |
+  | `Qwen3Attention+cache` / `Qwen3Attention+paged` | 14 / 14 (6.250e-2) / 26 / 26 (6.250e-2) | same |
+  | 0.6B baseline / kv / paged / full: D, E, L | 0.877; 4 / 4, 4 / 4, 4 / 4, 7 / 7 (same near ties); L 0.949 / 0.949 / 0.906 / 1.233 | same |
+  | 4B baseline / kv / paged / full: D, E, L | 0.444; 4 / 4, 4 / 4, 4 / 4 (prompt 1 near tie), 7 / 7 (requests 5, 6); L 1.207 / 1.207 / 1.079 / 1.495 | same |
+  | Peak memory | 1.56 / 1.51 / 1.95 / 1.95; 7.72 / 7.66 / 8.22 / 8.22 GiB | same |
+  | F / G | 13 / 13, 4 / 4 | same |
+  | H baseline, kv, paged, full, paged 4 blocks, full 4 blocks | 23 / 23 each | same |
+  | H paged 2 blocks | 23 / 23 (2 expected HTTP 400) | same |
+- About 40K (`server/test_long_context.py`, `modal_jobs/modal_long_context.py --test long`): Qwen3-4B, full mode, batch 1, needle prompt
+  of exactly 40960 tokens, 17 new tokens (the last prompt position and 16 decode steps; ignore_eos so that every step exists).
+  HF sdpa fp32 and bf16 with the override (rope_type yarn, attention_scaling 1.1401798547655857 confirmed on the loaded models), batch 1,
+  no attention mask. Peak GPU memory: ours 16.07 GiB, HF fp32 sdpa 21.18 GiB, HF bf16 sdpa 16.23 GiB (fp32 fits and runs with sdpa).
+  L: ratio at the last prompt position 0.262, decode steps 0.33-0.94 except step 16 1.645; worst 1.645 (limit 2): PASS.
+  E: identical to HF bf16 greedy (17 tokens): PASS. Both answer "The secret passphrase mentioned in the text above is
+  **violet-anchor-73**". Our prefill of 40960 tokens: 33.6 s
+- 131072 needle (`server/test_needle.py`, `modal_long_context.py --test needle`; `test_inputs.needle_prompt`: filler of generated
+  sentences, "The secret passphrase is violet-anchor-73." at 25 % of the filler, the question at the end, chat template with
+  thinking disabled, exactly 131072 tokens; 64 tokens, greedy, ignore_eos off); usage prompt_tokens 131072 on both servers:
+  - ours, full, `--rope-scaling`: "The secret passphrase is **violet-anchor-73**." (14 tokens, eos): PASS
+  - vLLM 0.32.0 (the weekly flags: YaRN 4.0625, max_model_len 131328): the same text, ids identical:
+    [785, 6234, 75493, 374, 3070, 85, 30912, 75445, 12, 22, 18, 334, 13, 151645]; no divergence
+  - ours without `--rope-scaling` (information only): "The\n\nThe\n\nThe\n\n the\n\nThe station, the\n\nThe..." (64 tokens, no answer)
+- Weekly 128K with YaRN (`long128k`, `--rope-scaling`, 1 warm-up + 3 measured requests, 728 s): 0 errors, usage 131072 / 256;
+  TTFT 124478.4 ms (p50 124505.0, max 124524.4), ITL 217.860 ms (p50 217.951, max 218.134); 11.7x / 27.3x of vLLM; +0.25 % / +0.29 %
+  against Stage 1 without YaRN (124170.5 / 217.219 ms): only `rope_kernel` changed (a table load and two multiplications), and it is
+  under 0.1 % of a forward. Row in `benchmark/weekly_report.md`; the earlier rows are marked "ours without YaRN"
+- Pad-row policy of `tests/runner.py` (Step 8, report only, unchanged):
+  - attention classes (`eager_attention_forward`, `Qwen3Attention`; any class with an `attention_mask` input other than those below):
+    expected pad rows set to 0, the actual compared on every row, pad rows kept in mean|expected|
+  - `Qwen3Attention+paged` (Stage 1): output "0" as the attention classes (pad rows set to 0 and kept in mean|expected|, via `q_mask`);
+    key / value: pad tokens are dropped (they are never stored)
+  - `Qwen3DecoderLayer`, `Qwen3ForCausalLM`: pad rows dropped from the comparison (not in mean|expected|), but must be finite
+  - `Qwen3Attention+cache`: no policy (every output row is a valid new token)
+  - MLP, RMSNorm, RoPE (both classes): no attention mask, no policy
+  - Consistency: the attention outputs ("0" of the three attention classes) follow one rule, as do the layer / model outputs, but the
+    two rules differ in whether pad rows count in mean|expected|. With many pad rows the attention rule lowers the mean and so raises
+    the ratios (Stage 1: worst paged ratio 7.89e-2 with the pad rows, 5.5e-2 without). The paged key / value rule matches the layer /
+    model rule (dropped). Not changed
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
