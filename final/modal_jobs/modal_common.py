@@ -85,9 +85,10 @@ def compile_and_run(module):
     return run_script([f"tests.run_{module}", str(database), lib])
 
 
-def server_command(lib, model, mode, log_steps=False, num_kv_blocks=0, max_batch_size=CONCURRENCY):
+def server_command(lib, model, mode, log_steps=False, num_kv_blocks=0, max_batch_size=CONCURRENCY, rope_scaling=""):
     """The command that starts server/http_server.py on aiperf_common.PORT (num_kv_blocks 0: the server's default pool
-    size; max_batch_size by default aiperf_common.CONCURRENCY)."""
+    size; max_batch_size by default aiperf_common.CONCURRENCY; rope_scaling: the --rope-scaling JSON, "" for plain RoPE)."""
     return (["python", "-m", "server.http_server", lib, model, "--mode", mode, "--max-batch-size", str(max_batch_size),
              "--port", str(PORT)] + (["--log-steps"] if log_steps else [])
-            + (["--num-kv-blocks", str(num_kv_blocks)] if num_kv_blocks else []))
+            + (["--num-kv-blocks", str(num_kv_blocks)] if num_kv_blocks else [])
+            + (["--rope-scaling", rope_scaling] if rope_scaling else []))

@@ -45,7 +45,7 @@ inline void launch_qwen3_model(const void* input_ids, const void* positions, con
                                void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                                int batch, int seq_len, int hidden, int inter, int q_heads, int kv_heads, int head_dim,
-                               int vocab, int num_layers, float eps, float theta, float scale) {
+                               int vocab, int num_layers, float eps, Rope rope, float scale) {
     int tokens = batch * seq_len;
     bf16* x = (bf16*)hidden_a;
     bf16* y = (bf16*)hidden_b;
@@ -58,7 +58,7 @@ inline void launch_qwen3_model(const void* input_ids, const void* positions, con
                                    (const long long*)positions, (const long long*)mask,
                                    (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                    (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
-                                   batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale);
+                                   batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, rope, scale);
         bf16* done = y;
         y = x;
         x = done;
@@ -120,7 +120,7 @@ inline void launch_qwen3_model_kv(const void* input_ids, const void* positions, 
                                   void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                   void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                                   int batch, int q_len, int start, int max_len, int hidden, int inter, int q_heads, int kv_heads,
-                                  int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+                                  int head_dim, int vocab, int num_layers, float eps, Rope rope, float scale) {
     launch_model_last_with(input_ids, embed_w, norm_w, lm_head_w, hidden_a, hidden_b, normed, sublayer, logits,
                            batch, q_len, hidden, vocab, num_layers, eps, [&](int i, bf16* x, bf16* y) {
         launch_qwen3_decoder_layer_kv(x, (const bf16*)input_norm_w[i], (const bf16*)post_norm_w[i],
@@ -130,7 +130,7 @@ inline void launch_qwen3_model_kv(const void* input_ids, const void* positions, 
                                       (const long long*)positions, (const long long*)mask, (bf16*)k_caches[i], (bf16*)v_caches[i],
                                       (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                       (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
-                                      batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale);
+                                      batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, eps, rope, scale);
     });
 }
 
@@ -148,7 +148,7 @@ inline void launch_qwen3_model_paged(const void* input_ids, const void* position
                                      void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                      void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
                                      int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter, int q_heads,
-                                     int kv_heads, int head_dim, int vocab, int num_layers, float eps, float theta, float scale) {
+                                     int kv_heads, int head_dim, int vocab, int num_layers, float eps, Rope rope, float scale) {
     launch_model_last_with(input_ids, embed_w, norm_w, lm_head_w, hidden_a, hidden_b, normed, sublayer, logits,
                            batch, q_len, hidden, vocab, num_layers, eps, [&](int i, bf16* x, bf16* y) {
         launch_qwen3_decoder_layer_paged(x, (const bf16*)input_norm_w[i], (const bf16*)post_norm_w[i],
@@ -160,6 +160,6 @@ inline void launch_qwen3_model_paged(const void* input_ids, const void* position
                                          (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                          (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
                                          batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim,
-                                         eps, theta, scale);
+                                         eps, rope, scale);
     });
 }

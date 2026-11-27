@@ -18,9 +18,11 @@ decode and the result does not depend on timing. Every request is compared with 
 generate(max_new_tokens = its max_tokens) (compare_generation; ending at max_tokens or eos), L with one HF fp32 and one
 HF bf16 forward over prompt + our tokens (every step: max|ours - fp32| <= 2 * max|HF bf16 - fp32|).
 
-Usage (from final/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv|paged|full]
+Usage (from final/): python -m server.test_server build/libqwen3_model.so Qwen/Qwen3-0.6B [baseline|kv|paged|full] ['<rope scaling JSON>']
+With the rope scaling JSON (YaRN), our server and every HF reference use it.
 """
 import gc
+import json
 import sys
 
 import torch
@@ -50,6 +52,8 @@ def free_gpu(name):
 lib_path = sys.argv[1]
 model_name = sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 else "baseline"
+# Optional 4th argument: the --rope-scaling JSON (YaRN), applied to our server and to every HF reference.
+rope_scaling = json.loads(sys.argv[4]) if len(sys.argv) > 4 else None
 directory = checkpoint_dir(model_name)
 tokenizer = AutoTokenizer.from_pretrained(directory, padding_side="left")
 prompts = test_prompts(tokenizer)
@@ -60,14 +64,14 @@ position_ids = position_ids_for(attention_mask)
 prompt_len = input_ids.shape[1]
 print(f"{model_name}: prompt lengths {attention_mask.sum(-1).tolist()}, padded to {prompt_len}")
 
-model = hf_model(directory, torch.float32)
+model = hf_model(directory, torch.float32, rope_scaling)
 with torch.no_grad():
     fp32_logits = model(input_ids=input_ids.cuda(), attention_mask=attention_mask.cuda(), position_ids=position_ids.cuda(),
                         use_cache=False).logits.cpu()
 del model
 free_gpu("HF fp32")
 
-model = hf_model(directory, torch.bfloat16)
+model = hf_model(directory, torch.bfloat16, rope_scaling)
 eos_token_ids = model.generation_config.eos_token_id
 pad_token_id = model.generation_config.pad_token_id
 with torch.no_grad():
@@ -82,7 +86,8 @@ del model
 del output
 free_gpu("HF bf16")
 
-server = Server(lib_path, model_name, log_steps=mode == "full", num_kv_blocks=TEST_KV_BLOCKS if mode in ("paged", "full") else 0)
+server = Server(lib_path, model_name, log_steps=mode == "full", num_kv_blocks=TEST_KV_BLOCKS if mode in ("paged", "full") else 0,
+                rope_scaling=rope_scaling)
 our_logits = server.forward(input_ids, attention_mask, position_ids).float().cpu()
 # Record the logits of every step (the last position of every row) as the generation loop of mode computes them.
 step_logits = []
@@ -122,7 +127,7 @@ print(f"D logits: worst ratio ours vs fp32 {ours_vs_fp32:.4e}, HF bf16 vs fp32 {
 if mode == "full":
     # E and L per request, against HF on its prompt alone.
     hf_full = []
-    model = hf_model(directory, torch.bfloat16)
+    model = hf_model(directory, torch.bfloat16, rope_scaling)
     for (prompt, max_tokens), seq in zip(full_requests, sequences):
         ids = torch.tensor([seq.prompt_ids]).cuda()
         with torch.no_grad():
@@ -135,7 +140,7 @@ if mode == "full":
                         torch.stack(output.logits, dim=1)[0].cpu(), bf16_steps))
     del model, output
     free_gpu("HF bf16 per request")
-    model = hf_model(directory, torch.float32)
+    model = hf_model(directory, torch.float32, rope_scaling)
     fp32_full = []
     for seq in sequences:
         with torch.no_grad():
@@ -187,7 +192,7 @@ sequence_mask = torch.cat([attention_mask, torch.ones_like(our_tokens)], dim=-1)
 sequence_positions = position_ids_for(sequence_mask)
 hf_step_logits_by_dtype = {}
 for dtype in (torch.float32, torch.bfloat16):
-    model = hf_model(directory, dtype)
+    model = hf_model(directory, dtype, rope_scaling)
     with torch.no_grad():
         logits = model(input_ids=sequences.cuda(), attention_mask=sequence_mask.cuda(), position_ids=sequence_positions.cuda(),
                        use_cache=False).logits

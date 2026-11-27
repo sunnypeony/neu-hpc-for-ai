@@ -14,6 +14,6 @@ extern "C" int qwen3_paged_attention(const void* x, const void* q_w, const void*
                                  (const long long*)q_mask, (const int*)block_table, (const int*)seq_lens,
                                  (bf16*)k_pool, (bf16*)v_pool, (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp,
                                  (bf16*)attn, (bf16*)out, batch, q_len, num_blocks, max_blocks, hidden, q_heads, kv_heads,
-                                 head_dim, eps, theta, scale);
+                                 head_dim, eps, Rope{theta, nullptr, 1.0f}, scale);
     return finish_launches();
 }
