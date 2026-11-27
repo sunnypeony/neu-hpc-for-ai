@@ -17,7 +17,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 0 | final-stage-0-setup | Setup: copy `week_07/` to `final/`, rules, H200 regression, first 128K vLLM / ours baseline, TTFT sweep, slowdown analysis | [#31](https://github.com/sunnypeony/neu-hpc-for-ai/pull/31) | Merged |
 | 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | PR opened |
 | 2 |  | YaRN and long-context correctness |  | Not started |
-| 3 |  | Linear kernels (C4, C5) |  | Not started |
+| 3 | final-stage-3-linear | Linear kernels (C4, C5) |  | PR opened |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
 | 6 |  | MoE module |  | Not started |
@@ -260,12 +260,104 @@ Status values: Not started / In progress / PR opened / Merged.
   of which 1 row is valid: C7 and C3, Stage 4
 - Stage 1 work (C1, C2) is complete; the remaining gap to 10x is the linear kernels (C4, C5; Stage 3) and decode attention (C7, Stage 4)
 
+## Stage 3 output
+- First attempt (`73269f7`, decode tiles BN 16 / BK 512 for m <= 32, committed without measurement) reverted (`9ebdcce`). Measured on
+  Modal H200 (2026-11-26, same command `modal_server_aiperf` `full`, `sweep --only isl4096-osl16`, `--max-batch-size 1 --num-kv-blocks 2100`,
+  step log; two containers, both NVIDIA H200): `final` `0e6a374` ITL 111.23 ms, TTFT 2660.1 ms; `73269f7` ITL **411.47 ms** (3.70x), TTFT
+  3098.2 ms. Cause: its m <= 16 instantiations spill, `linear_kernel<16, 16, 512>` STACK 4376 and `gate_up_silu_kernel<16, 16, 512>` STACK
+  10376 (`<32, 16, 512>` 0 / 104; `final`'s 32 x 64 x 64: 128 / 32)
+- Tiles (only instantiations measured or compiled before; BK 64 everywhere, so the k summation order is that of Stage 0):
+  - `linear_kernel` (`with_linear_tiles`, kernels/linear.cuh): m = 1: 1 x 16 x 64 (E4); 2 <= m <= 16: BM = smallest power of two >= m,
+    16 x 64; 17 <= m <= 127: 32 x 16 x 64; m >= 128: 128 x 128 x 64 (E5)
+  - `gate_up_silu_kernel` (`with_gate_up_tiles`, kernels/mlp.cuh): m = 1: 1 x 16; m = 2: 2 x 16; 3 <= m <= 16: 16 x 16 (4 x 16 and 8 x 16
+    spill, STACK 40 / 56); 17 <= m <= 127: 32 x 16; m >= 128: 128 x 128 (all x 64)
+  - The 32 x 64 x 64 instantiations are removed
+- Resource usage (`cuobjdump -res-usage`, libqwen3_model.so and libqwen3_mlp.so identical), REG / STACK / SHARED:
+
+  | Tiles | `linear_kernel` | `gate_up_silu_kernel` |
+  |---|---|---|
+  | 1 x 16 x 64 | 220 / 0 / 5120 | 218 / 0 / 5120 |
+  | 2 x 16 x 64 | 178 / 0 / 5120 | 178 / 0 / 5376 |
+  | 4 x 16 x 64 | 222 / 0 / 5120 | — |
+  | 8 x 16 x 64 | 166 / 0 / 4352 | — |
+  | 16 x 16 x 64 | 255 / 0 / 5632 | 222 / 0 / 7680 |
+  | 32 x 16 x 64 | 212 / 0 / 20480 | 244 / 0 / 18432 |
+  | 128 x 128 x 64 | 242 / 0 / 99328 | 255 / **512** / 99368 |
+
+  Known limitation: `gate_up_silu_kernel<128, 128, 64>` keeps 512 bytes of stack per thread (accepted: E5 measured it 2.26x faster than
+  the 32 x 64 x 64 kernel on P4K)
+- MLP test shapes (batch, seq_len): (1, 1), (2, 1), (1, 3), (2, 2), (1, 7), (2, 5), (4, 6), (3, 33), (2, 70), m = 1, 2, 3, 4, 7, 10, 24,
+  99, 140: every instantiation of both kernels
+- TOL derivation (CPU replay: fp32 sums of 64-wide k chunks in order, one bf16 rounding per kernel, h rounded to bf16; fp32 reference in
+  float64 without intermediate rounding; ratio max |a − e| / (|e| + mean|e|)):
+  - `Qwen3MLP` (36 cases): replay vs HF 2.590e-2 (case 9: hidden 64 / inter 128, m 140, position 7083); HF vs fp32 2.499e-2 (same case and
+    position); replay vs fp32 9.186e-3 (case 33: 2560 / 9728, m 10, position 18934). replay vs fp32 < 2 x HF vs fp32; TOL stays 2^-5
+    (3.125e-2 > 2.590e-2)
+  - linear (`nn.Linear` without bias, no module test of its own; sizes 2560→4096, 2560→1024, 4096→2560, 9728→2560, 40→104, m = 1, 2,
+    3, 7, 10, 24, 99, 140; 40 cases): replay vs HF 4.973e-3 (2560→4096, m 99, position 231910); HF vs fp32 3.153e-3 (2560→4096, m 99,
+    position 370222); replay vs fp32 3.153e-3 (same). The attention / layer / model tests that use it keep their TOL
+- Regression (Modal H200, 2026-11-26/27, databases regenerated): MLP **36 / 36** (3.906e-3; Stage 1 16 / 16, 3.906e-3);
+  `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3), `Qwen3DecoderLayer` 15 / 15 (1.250e-1),
+  `Qwen3ForCausalLM` 10 / 10 (2.500), `Qwen3Attention+cache` 14 / 14 (6.250e-2), `Qwen3Attention+paged` 26 / 26 (6.250e-2): max errors
+  equal to Stage 1. Server D / E / L, all PASS:
+
+  | Model / mode | D | E | L worst |
+  |---|---|---|---|
+  | 0.6B baseline / kv / paged / full | 0.877 each | 4 / 4, 4 / 4, 4 / 4, 7 / 7 (near ties as before; kv adds prompt 0 at step 26, gap 0.125) | step 26 0.949 / step 16 0.947 / step 5 0.913 / request 4 step 19 1.366 |
+  | 4B baseline / kv / paged / full | 0.444 each | 4 / 4, 4 / 4, 4 / 4, 7 / 7 (full: request 4 near tie at step 9, gap 0.125) | step 27 1.207 / step 13 1.069 / step 24 1.031 / request 6 step 30 1.631 |
+
+- `sweep` (Qwen3-4B, `full`, `--max-batch-size 1 --num-kv-blocks 2100`, step log; vLLM from Stage 0; Stage 2 did not rerun the sweep, the
+  previous numbers are Stage 1's, whose kernels Stage 2 changed only in `rope_kernel`):
+
+  | Input | Our TTFT (ms) | Our ITL (ms) | TTFT ratio | ITL ratio | Stage 1 TTFT / ITL (ms) |
+  |---|---|---|---|---|---|
+  | 4096 | 5667.7 | 60.133 | 58.7 | 16.8 | 2706.2 / 115.181 |
+  | 8192 | 1773.2 | 63.447 | 10.4 | 17.0 | 5706.1 / 118.645 |
+  | 16384 | 3722.5 | 70.364 | 9.9 | 18.3 | 13363.5 / 124.904 |
+  | 32768 | 8157.0 | 85.783 | 8.0 | 20.5 | 27495.0 / 138.596 |
+
+  Prefill forwards 5602.1 / 1723.3 / 3644.0 / 8021.3 ms. The 4096 prefill is the first request of the container (no warm-up in `sweep`)
+  and is about 4.5 s slower than its share of the 8192 one; not investigated (the 128K warm-up prefill is only 0.6 s slower than the measured
+  ones). Decode fit over the 56 decode steps (contexts 4097-32782): **56.19 ms + 0.869 µs per context token** (Stage 1: 111.45 ms + 0.8165 µs)
+- Weekly 128K (`long128k`, 1 warm-up + 3 measured requests, 378 s; this branch has no YaRN, Stage 2 is not in `final` yet, as in the
+  Stage 1 row; YaRN cost +0.25 % / +0.29 % in Stage 2): 0 errors; TTFT **50297.1 ms** (p50 50221.1, max 50542.9), ITL **165.142 ms**
+  (p50 165.114, max 165.237); 4.74x / 20.7x of vLLM (Stage 2 with YaRN: 124478.4 / 217.860 ms, 11.7x / 27.3x). Prefill forwards 49.59-49.66 s
+  (warm-up 50.24 s); 1020 decode steps average 164.9 ms (fit predicts 170.2 ms)
+- AIPerf W1-W6 (Qwen3-4B, week_07 Stage 5 configuration: ours `full --max-batch-size 32 --num-kv-blocks 6400 --log-steps`, vLLM 0.32.0
+  `--max-model-len 4096 --no-enable-prefix-caching`; W6 ours 0.1-0.4 req/s with 64 requests, vLLM 10-80 req/s with 512; every run exit 0):
+
+  | Workload | Configuration | Our TTFT (ms) | vLLM TTFT (ms) | TTFT ratio | Our ITL (ms) | vLLM ITL (ms) | ITL ratio | Output tok/s ours / vLLM |
+  |---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 186.0 | 12.3 | 15.2 | 57.25 | 3.368 | 17.0 | 17.2 / 289.7 |
+  | W1 | isl512 | 228.3 | 15.2 | 15.0 | 57.52 | 3.408 | 16.9 | 17.0 / 284.2 |
+  | W1 | isl2048 | 510.8 | 37.5 | 13.6 | 59.09 | 3.468 | 17.0 | 16.0 / 266.8 |
+  | W2 | c1 | 227.2 | 15.2 | 14.9 | 57.15 | 3.382 | 16.9 | 17.1 / 286.6 |
+  | W2 | c4 | 528.1 | 34.1 | 15.5 | 44.11 | 3.488 | 12.6 | 83.5 / 1068.9 |
+  | W2 | c8 | 734.3 | 66.4 | 11.1 | 47.44 | 3.616 | 13.1 | 151.2 / 1938.5 |
+  | W2 | c16 | 1779.2 | 100.2 | 17.8 | 63.45 | 3.946 | 16.1 | 208.0 / 3389.9 |
+  | W2 | c32 | 3423.0 | 172.7 | 19.8 | 66.58 | 4.760 | 14.0 | 344.6 / 5244.8 |
+  | W3 | isl2048-osl32 | 3165.1 | 193.2 | 16.4 | 59.48 | 5.554 | 10.7 | 51.0 / 692.8 |
+  | W3 | isl128-osl512 | 370.1 | 69.7 | 5.3 | 45.39 | 3.560 | 12.7 | 173.7 / 2158.5 |
+  | W4 | osl256-std128 | 447.0 | 39.4 | 11.3 | 50.58 | 3.877 | 13.0 | 137.5 / 1790.7 |
+  | W5 | isl1024-osl256-c32 | 6544.3 | 301.0 | 21.7 | 71.94 | 5.415 | 13.3 | 328.9 / 4855.4 |
+  | W6 | 0.1 / 10 req/s | 241.9 | 31.0 | 7.8 | 49.63 | 4.114 | 12.1 | 12.5 / 1228.8 |
+  | W6 | 0.2 / 20 req/s | 251.6 | 36.8 | 6.8 | 47.74 | 5.084 | 9.4 | 24.9 / 2434.4 |
+  | W6 | 0.3 / 40 req/s | 254.1 | 49.2 | 5.2 | 48.12 | 7.768 | 6.2 | 37.0 / 4758.9 |
+  | W6 | 0.4 / 80 req/s | 259.6 | 94.0 | 2.8 | 49.91 | 17.722 | 2.8 | 48.9 / 8669.6 |
+
+  W6 compares different offered rates (week_07's choice, from our old saturation near 0.29 req/s); at 0.4 req/s our server no longer
+  saturates (TTFT 260 ms), so its W6 ratios are not at equal load. Part 0 (10x) is not met: ITL is 10.7-17.0x on W1-W5, TTFT 11.1-21.7x except
+  W3 isl128-osl512 (5.3x) and the W6 rates
+- Stage 3 work (C4, C5) is done with the measured tiles; the remaining gap: decode linear kernels (batch-1 decode step 56 ms against
+  vLLM's 3.4 ms) and decode attention (C7, Stage 4)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
 - Stage 0 (user decision): YaRN factor 4.0625 instead of 4.0 for the weekly measurement, so that the 131072 + 256 positions lie inside the
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
+- Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
