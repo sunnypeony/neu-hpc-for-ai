@@ -410,12 +410,9 @@ Status values: Not started / In progress / PR opened / Merged.
   Prefill forwards 5602.1 / 1723.3 / 3644.0 / 8021.3 ms. The 4096 prefill is the first request of the container (no warm-up in `sweep`)
   and is about 4.5 s slower than its share of the 8192 one; not investigated (the 128K warm-up prefill is only 0.6 s slower than the measured
   ones). Decode fit over the 56 decode steps (contexts 4097-32782): **56.19 ms + 0.869 µs per context token** (Stage 1: 111.45 ms + 0.8165 µs)
-- Weekly 128K (`long128k`, 1 warm-up + 3 measured requests, 378 s; this branch has no YaRN, Stage 2 is not in `final` yet, as in the
-  Stage 1 row; YaRN cost +0.25 % / +0.29 % in Stage 2): 0 errors; TTFT **50297.1 ms** (p50 50221.1, max 50542.9), ITL **165.142 ms**
-  (p50 165.114, max 165.237); 4.74x / 20.7x of vLLM (Stage 2 with YaRN: 124478.4 / 217.860 ms, 11.7x / 27.3x). Prefill forwards 49.59-49.66 s
-  (warm-up 50.24 s); 1020 decode steps average 164.9 ms (fit predicts 170.2 ms)
+- Weekly 128K before the merge with Stage 2 (no YaRN; replaced by the run after the merge below): TTFT 50297.1 ms, ITL 165.142 ms
 - AIPerf W1-W6 (Qwen3-4B, week_07 Stage 5 configuration: ours `full --max-batch-size 32 --num-kv-blocks 6400 --log-steps`, vLLM 0.32.0
-  `--max-model-len 4096 --no-enable-prefix-caching`; W6 ours 0.1-0.4 req/s with 64 requests, vLLM 10-80 req/s with 512; every run exit 0):
+  `--max-model-len 4096 --no-enable-prefix-caching`; W6 rerun after the merge, see below; every run exit 0; every configuration had warm-up requests, max(4, concurrency), 4 for W6):
 
   | Workload | Configuration | Our TTFT (ms) | vLLM TTFT (ms) | TTFT ratio | Our ITL (ms) | vLLM ITL (ms) | ITL ratio | Output tok/s ours / vLLM |
   |---|---|---|---|---|---|---|---|---|
@@ -431,14 +428,48 @@ Status values: Not started / In progress / PR opened / Merged.
   | W3 | isl128-osl512 | 370.1 | 69.7 | 5.3 | 45.39 | 3.560 | 12.7 | 173.7 / 2158.5 |
   | W4 | osl256-std128 | 447.0 | 39.4 | 11.3 | 50.58 | 3.877 | 13.0 | 137.5 / 1790.7 |
   | W5 | isl1024-osl256-c32 | 6544.3 | 301.0 | 21.7 | 71.94 | 5.415 | 13.3 | 328.9 / 4855.4 |
-  | W6 | 0.1 / 10 req/s | 241.9 | 31.0 | 7.8 | 49.63 | 4.114 | 12.1 | 12.5 / 1228.8 |
-  | W6 | 0.2 / 20 req/s | 251.6 | 36.8 | 6.8 | 47.74 | 5.084 | 9.4 | 24.9 / 2434.4 |
-  | W6 | 0.3 / 40 req/s | 254.1 | 49.2 | 5.2 | 48.12 | 7.768 | 6.2 | 37.0 / 4758.9 |
-  | W6 | 0.4 / 80 req/s | 259.6 | 94.0 | 2.8 | 49.91 | 17.722 | 2.8 | 48.9 / 8669.6 |
 
-  W6 compares different offered rates (week_07's choice, from our old saturation near 0.29 req/s); at 0.4 req/s our server no longer
-  saturates (TTFT 260 ms), so its W6 ratios are not at equal load. Part 0 (10x) is not met: ITL is 10.7-17.0x on W1-W5, TTFT 11.1-21.7x except
-  W3 isl128-osl512 (5.3x) and the W6 rates
+  Part 0 (10x) is not met: ITL is 10.7-17.0x on W1-W5, TTFT 11.1-21.7x except W3 isl128-osl512 (5.3x)
+- Merge of `final` (Stage 2, YaRN, PR #34) into this branch (`22c4ff5`, merge commit): conflicts only in PROGRESS.md (stage table; Stage 2
+  output kept before Stage 3 output) and benchmark/weekly_report.md (final's rows, then this stage's); no code conflict, kernels unchanged
+- After the merge (Modal H200, 2026-11-27, databases regenerated):
+  - Module tests: MLP 36 / 36 (3.906e-3), RMSNorm 22 / 22 (6.250e-2), `Qwen3RotaryEmbedding` 8 / 8 and `+yarn` 6 / 6 (3.125e-2),
+    `eager_attention_forward` 15 / 15 (1.953e-2), `Qwen3Attention` 10 / 10 (9.766e-3), `Qwen3DecoderLayer` 15 / 15 (1.250e-1),
+    `Qwen3ForCausalLM` 10 / 10 (2.500), `+cache` 14 / 14 (6.250e-2), `+paged` 26 / 26 (6.250e-2): all pass
+  - D / E / L, all PASS:
+
+    | Model / mode | D | E (near ties: gap) | L worst | Peak memory |
+    |---|---|---|---|---|
+    | 0.6B baseline / kv / paged / full | 0.877 | 4 / 4, 4 / 4, 4 / 4, 7 / 7 (gaps 0-0.125) | 0.949 / 0.947 / 0.913 / 1.366 | 1.56 / 1.51 / 1.95 / 1.95 GiB |
+    | 4B baseline / kv / paged / full | 0.444 | 4 / 4, 4 / 4, 4 / 4 identical; full 7 / 7 (requests 4, 6: 0.125, 0.375) | 1.207 / 1.069 / 1.031 / 1.631 | 7.72 / 7.66 / 8.22 / 8.22 GiB |
+    | 0.6B YaRN baseline / kv / paged / full | 0.796 | 4 / 4, 4 / 4, 4 / 4, 7 / 7 (gaps 0-0.125) | 1.102 / 1.085 / 1.066 / 1.249 | same |
+    | 4B YaRN baseline / kv / paged / full | 0.603 | 4 / 4, 4 / 4, 4 / 4 identical; full 7 / 7 (requests 4, 5: 0.125, 0.25) | 1.521 / 1.192 / 1.155 / 1.233 | same |
+
+  - 40K (`modal_long_context --test long`, YaRN): L PASS (last prompt position 0.262, worst decode step 15 1.311; Stage 2: worst 1.645);
+    **E FAIL**: first divergence at step 7, HF top1 − top2 gap exactly 0.5000, not below `NEAR_TIE = 0.5`; HF continues "... text above is
+    **violet-anchor-73**", ours "... text is **violet-anchor-73**." (Stage 2: identical to HF). Both answers contain the needle. Open item for
+    the user (no kernel or rule changed)
+  - Needle 131072 (ours, full, YaRN): "The secret passphrase is **violet-anchor-73**.", ids identical to Stage 2 and to vLLM: PASS
+  - Weekly 128K with YaRN (`long128k`, 1 warm-up + 3 measured, 380 s): 0 errors; TTFT **50502.7 ms** (p50 50499.0, max 50566.1), ITL
+    **165.659 ms** (p50 165.451, max 166.211); 4.8x / 20.8x of vLLM (Stage 2: 124478.4 / 217.860 ms, 11.7x / 27.3x). Prefill forwards
+    49.92-49.95 s (warm-up 50.40 s); 1020 decode steps average 165.42 ms. Row in `benchmark/weekly_report.md` (replaces the no-YaRN row)
+  - W6 at equal rates on both servers (64 requests per rate, 4 warm-up). Rates chosen below our W2 c32 throughput of 2.694 req/s (the
+    saturation with `--max-batch-size 32`; week_07's 0.1-0.4 req/s came from the old saturation near 0.29 req/s): 0.5, 1.0, 1.5, 2.0 req/s.
+    Achieved / offered shows that 2.0 is **not** sustained (achieved 1.625, TTFT p99 2480 ms: queueing; decode steps of a Poisson-fed batch
+    are slower per request than W2's full batches); 0.5-1.5 are (TTFT p99 at most 596 ms; achieved below offered also for vLLM, from the
+    64-request Poisson tail)
+
+    | Rate (req/s) | Our TTFT (ms) | vLLM TTFT (ms) | TTFT ratio | Our ITL (ms) | vLLM ITL (ms) | ITL ratio | Achieved req/s ours / vLLM |
+    |---|---|---|---|---|---|---|---|
+    | 0.5 | 262.6 (p99 466.0) | 22.0 | 11.9 | 51.91 | 3.404 | 15.3 | 0.473 / 0.492 |
+    | 1.0 | 291.5 (p99 530.3) | 22.2 | 13.1 | 61.29 | 3.446 | 17.8 | 0.909 / 0.981 |
+    | 1.5 | 316.8 (p99 596.0) | 23.8 | 13.3 | 79.79 | 3.473 | 23.0 | 1.285 / 1.466 |
+    | 2.0 (not sustained) | 499.7 (p99 2480.5) | 24.4 | 20.5 | 88.09 | 3.515 | 25.1 | 1.625 / 1.947 |
+
+  - The 40 `nn.Linear` cases of the TOL derivation are a one-off analysis script (not committed, as CLAUDE.md requires for analysis
+    scripts); there is no `linear` module test
+  - W1-W6 had warm-up requests (AIPerf `--warmup-request-count` max(4, concurrency); server logs: W1 isl128 36 prefilled sequences for 32
+    measured, W2 c32 160 for 128), so their TTFT averages do not contain a cold first request
 - Stage 3 work (C4, C5) is done with the measured tiles; the remaining gap: decode linear kernels (batch-1 decode step 56 ms against
   vLLM's 3.4 ms) and decode attention (C7, Stage 4)
 
@@ -453,3 +484,4 @@ Status values: Not started / In progress / PR opened / Merged.
 ## Open items
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
+- Stage 3: the 40K test E fails after the merge (HF gap exactly 0.5 at step 7, `NEAR_TIE` requires below 0.5; L passes); decision needed
