@@ -137,7 +137,7 @@ for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
           f"text {'= decode(ids)' if text_ok else 'DIFFERS from decode(ids)'}")
     print(f"  text: {text!r}")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:   {hf_ids[row]}")
         print(f"  ours ids: {ids}")
@@ -162,7 +162,7 @@ for row, (body, (text, ids, chunks)) in enumerate(zip(mixed, results)):
     h_ok = h_ok and ok
     print(f"H mixed max_tokens {max_tokens} (prompt {row}): {'PASS' if ok else 'FAIL'} ({status})  {len(ids)} tokens")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:   {hf_ids[row][:max_tokens]}")
         print(f"  ours ids: {ids}")
@@ -186,7 +186,7 @@ for i, (body, (text, ids, chunks)) in enumerate(zip(bodies, results)):
           f"{blocks_for(prompt_tokens)} after the prefill -> {blocks_for(prompt_tokens + len(ids) - 1)}, "
           f"needs {blocks_for(prompt_tokens + MAX_NEW_TOKENS)} at admission")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:   {hf_ids[row]}")
         print(f"  ours ids: {ids}")
@@ -212,7 +212,7 @@ for row, (text, ids, chunks) in enumerate(results):
     h_ok = h_ok and ok
     print(f"H staggered request {row} (sent at {STAGGER * row:.1f} s): {'PASS' if ok else 'FAIL'} ({status})  {len(ids)} tokens")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:   {hf_ids[row]}")
         print(f"  ours ids: {ids}")

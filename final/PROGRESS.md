@@ -446,9 +446,11 @@ Status values: Not started / In progress / PR opened / Merged.
     | 4B YaRN baseline / kv / paged / full | 0.603 | 4 / 4, 4 / 4, 4 / 4 identical; full 7 / 7 (requests 4, 5: 0.125, 0.25) | 1.521 / 1.192 / 1.155 / 1.233 | same |
 
   - 40K (`modal_long_context --test long`, YaRN): L PASS (last prompt position 0.262, worst decode step 15 1.311; Stage 2: worst 1.645);
-    **E FAIL**: first divergence at step 7, HF top1 − top2 gap exactly 0.5000, not below `NEAR_TIE = 0.5`; HF continues "... text above is
-    **violet-anchor-73**", ours "... text is **violet-anchor-73**." (Stage 2: identical to HF). Both answers contain the needle. Open item for
-    the user (no kernel or rule changed)
+    E first failed: divergence at decode step 7, HF top1 − top2 gap exactly 0.5000, not below `NEAR_TIE = 0.5`; HF "... text above is
+    **violet-anchor-73**", ours "... text is **violet-anchor-73**." (Stage 2: identical to HF); both contain the needle. Step 7, top 2
+    (' above' 3403 / ' is' 374): HF bf16 generate 36.75 / 36.25 (gap 0.5000), HF bf16 single forward 36.75 / 36.50 (gap 0.25), HF fp32
+    37.3000 / 37.1526 (gap 0.1474, picks ' above'), ours 37.0 / 37.0 (exact tie, argmax takes the lower id ' is'); max|ours − fp32|
+    0.4322 against 0.8746 for HF bf16, L ratio 0.494. After the near-tie boundary decision below: **E PASS (near tie)**, L unchanged
   - Needle 131072 (ours, full, YaRN): "The secret passphrase is **violet-anchor-73**.", ids identical to Stage 2 and to vLLM: PASS
   - Weekly 128K with YaRN (`long128k`, 1 warm-up + 3 measured, 380 s): 0 errors; TTFT **50502.7 ms** (p50 50499.0, max 50566.1), ITL
     **165.659 ms** (p50 165.451, max 166.211); 4.8x / 20.8x of vLLM (Stage 2: 124478.4 / 217.860 ms, 11.7x / 27.3x). Prefill forwards
@@ -479,9 +481,9 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 0 (user decision): YaRN factor 4.0625 instead of 4.0 for the weekly measurement, so that the 131072 + 256 positions lie inside the
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
+- Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
-- Stage 3: the 40K test E fails after the merge (HF gap exactly 0.5 at step 7, `NEAR_TIE` requires below 0.5; L passes); decision needed

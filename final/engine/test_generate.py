@@ -99,7 +99,7 @@ for row in range(len(prompts)):
     print(f"  HF:     {hf_text!r}")
     print(f"  C++:    {ours['text']!r}")
     if step is not None:
-        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie below {NEAR_TIE})")
+        print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
     if not ok:
         print(f"  HF ids:  {hf_prompt} | {hf}")
         print(f"  C++ ids: {ours['prompt_ids']} | {ours['ids']}")
