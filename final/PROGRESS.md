@@ -18,7 +18,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | Merged |
 | 2 | final-stage-2-yarn | YaRN and long-context correctness | [#34](https://github.com/sunnypeony/neu-hpc-for-ai/pull/34) | Merged |
 | 3 | final-stage-3-linear | Linear kernels (C4, C5) | [#35](https://github.com/sunnypeony/neu-hpc-for-ai/pull/35) | Merged |
-| 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) |  | PR opened |
+| 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | PR opened |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
 | 6 |  | MoE module |  | Not started |
