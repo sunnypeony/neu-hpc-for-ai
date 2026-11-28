@@ -7,9 +7,9 @@
 #include "linear.cuh"
 
 // h = silu(x @ wg^T) * (x @ wu^T). x: (m, hidden), wg/wu: (inter, hidden), h: (m, inter). Same tiling as linear_kernel
-// (the configuration for m from with_linear_tiles).
+// (the configuration for m from with_gate_up_tiles; ALIGN16 as in linear_kernel, n = inter, k = hidden).
 // Grid: (ceil(m / BM), ceil(inter / BN)).
-template <int BM, int BN, int BK>
+template <int BM, int BN, int BK, bool ALIGN16>
 __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16* __restrict__ wg,
                                          const bf16* __restrict__ wu, bf16* __restrict__ h,
                                          int m, int inter, int hidden) {
@@ -17,6 +17,10 @@ __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16*
     wg = ct::assume_aligned(wg, 16_ic);
     wu = ct::assume_aligned(wu, 16_ic);
     h = ct::assume_aligned(h, 16_ic);
+    if constexpr (ALIGN16) {
+        inter = ct::assume_divisible(inter, 16_ic);
+        hidden = ct::assume_divisible(hidden, 16_ic);
+    }
     auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, hidden}}, ct::shape<BM, BK>{}};
     auto wg_view = ct::partition_view{ct::tensor_span{wg, ct::extents{inter, hidden}}, ct::shape<BN, BK>{}};
     auto wu_view = ct::partition_view{ct::tensor_span{wu, ct::extents{inter, hidden}}, ct::shape<BN, BK>{}};
@@ -60,9 +64,12 @@ inline void with_gate_up_tiles(int m, Launch&& launch) {
 inline void launch_qwen3_mlp(const bf16* x, const bf16* gate_w, const bf16* up_w, const bf16* down_w, bf16* h, bf16* out,
                              int m, int hidden, int inter) {
     with_gate_up_tiles(m, [&](auto tiles) {
-        using T = decltype(tiles);
-        dim3 grid((m + T::BM - 1) / T::BM, (inter + T::BN - 1) / T::BN);
-        gate_up_silu_kernel<T::BM, T::BN, T::BK><<<grid, 1>>>(x, gate_w, up_w, h, m, inter, hidden);
+        with_align16(inter, hidden, [&](auto align16) {
+            using T = decltype(tiles);
+            dim3 grid((m + T::BM - 1) / T::BM, (inter + T::BN - 1) / T::BN);
+            gate_up_silu_kernel<T::BM, T::BN, T::BK, decltype(align16)::value><<<grid, 1>>>(x, gate_w, up_w, h, m, inter,
+                                                                                          hidden);
+        });
     });
     launch_linear(h, down_w, out, m, hidden, inter);
 }

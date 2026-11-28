@@ -2,6 +2,7 @@
 // rounded to bf16 once. Used by Qwen3MLP (down_proj) and Qwen3Attention (q/k/v/o_proj).
 #pragma once
 #include "common.cuh"
+#include <type_traits>
 
 // Tile configurations (BM rows x BN output features x BK reduction step), all measured or compiled in Stage 0 Step 11 /
 // Stage 3 (benchmark/slowdown_analysis.md, PROGRESS.md), chosen by the row count m. Every linear_kernel instantiation
@@ -39,13 +40,30 @@ inline void with_linear_tiles(int m, Launch&& launch) {
     }
 }
 
+// ALIGN16: n and k are multiples of 16 (every Qwen3 shape). Then the rows of x, w and y start on 16-byte boundaries, and
+// with assume_divisible the compiler loads and stores the (still masked) tiles with TMA (UTMALDG / UTMASTG); otherwise
+// it uses per-thread loads. Stage 3b diagnostic, Modal H200: prefill 16-21x, decode 1.5-2.5x, results bitwise equal.
+// Calls launch(std::bool_constant<n % 16 == 0 && k % 16 == 0>{}).
+template <typename Launch>
+inline void with_align16(int n, int k, Launch&& launch) {
+    if (n % 16 == 0 && k % 16 == 0) {
+        launch(std::true_type{});
+    } else {
+        launch(std::false_type{});
+    }
+}
+
 // Grid: (ceil(m / BM), ceil(n / BN)).
-template <int BM, int BN, int BK>
+template <int BM, int BN, int BK, bool ALIGN16>
 __tile_global__ void linear_kernel(const bf16* __restrict__ x, const bf16* __restrict__ w, bf16* __restrict__ y,
                                    int m, int n, int k) {
     x = ct::assume_aligned(x, 16_ic);
     w = ct::assume_aligned(w, 16_ic);
     y = ct::assume_aligned(y, 16_ic);
+    if constexpr (ALIGN16) {
+        n = ct::assume_divisible(n, 16_ic);
+        k = ct::assume_divisible(k, 16_ic);
+    }
     auto x_view = ct::partition_view{ct::tensor_span{x, ct::extents{m, k}}, ct::shape<BM, BK>{}};
     auto w_view = ct::partition_view{ct::tensor_span{w, ct::extents{n, k}}, ct::shape<BN, BK>{}};
     auto y_view = ct::partition_view{ct::tensor_span{y, ct::extents{m, n}}, ct::shape<BM, BN>{}};
@@ -63,8 +81,10 @@ __tile_global__ void linear_kernel(const bf16* __restrict__ x, const bf16* __res
 
 inline void launch_linear(const bf16* x, const bf16* w, bf16* y, int m, int n, int k) {
     with_linear_tiles(m, [&](auto tiles) {
-        using T = decltype(tiles);
-        dim3 grid((m + T::BM - 1) / T::BM, (n + T::BN - 1) / T::BN);
-        linear_kernel<T::BM, T::BN, T::BK><<<grid, 1>>>(x, w, y, m, n, k);
+        with_align16(n, k, [&](auto align16) {
+            using T = decltype(tiles);
+            dim3 grid((m + T::BM - 1) / T::BM, (n + T::BN - 1) / T::BN);
+            linear_kernel<T::BM, T::BN, T::BK, decltype(align16)::value><<<grid, 1>>>(x, w, y, m, n, k);
+        });
     });
 }
