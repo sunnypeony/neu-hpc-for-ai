@@ -25,9 +25,10 @@ from tests.runner import run_tests
 # mean|expected|. Over the valid rows only the three are 2^-4.19, 2^-4.26 and 2^-4.56. TOL = 2^-3 (margin 1.6x).
 TOL = 2.0 ** -3
 KV_BLOCK = 64  # kernels/attention.cuh KV_BLOCK
+DECODE_MAX_SPLITS = 64  # kernels/attention.cuh DECODE_MAX_SPLITS
 
 lib = ctypes.CDLL(sys.argv[2])
-lib.qwen3_paged_attention.argtypes = [ctypes.c_void_p] * 20 + [ctypes.c_int] * 8 + [ctypes.c_float] * 3
+lib.qwen3_paged_attention.argtypes = [ctypes.c_void_p] * 22 + [ctypes.c_int] * 8 + [ctypes.c_float] * 3
 lib.qwen3_paged_attention.restype = ctypes.c_int
 
 
@@ -60,13 +61,16 @@ def run_case(module_args, weights, inputs):
     k_tmp = torch.empty_like(k)
     v = torch.empty_like(k)
     out = torch.empty_like(x)
+    # Split-KV decode partials (decode cases, q_len 1).
+    o_part = torch.empty(batch, DECODE_MAX_SPLITS, q_heads, head_dim, device="cuda")
+    lse = torch.empty(batch, DECODE_MAX_SPLITS, q_heads, device="cuda")
     err = lib.qwen3_paged_attention(x.data_ptr(), w["q_proj.weight"].data_ptr(), w["k_proj.weight"].data_ptr(),
                                     w["v_proj.weight"].data_ptr(), w["o_proj.weight"].data_ptr(),
                                     w["q_norm.weight"].data_ptr(), w["k_norm.weight"].data_ptr(),
                                     positions.data_ptr(), q_mask.data_ptr(), block_table.data_ptr(), seq_lens.data_ptr(),
                                     k_pool.data_ptr(), v_pool.data_ptr(),
                                     q.data_ptr(), k.data_ptr(), v.data_ptr(), q_tmp.data_ptr(), k_tmp.data_ptr(),
-                                    attn.data_ptr(), out.data_ptr(),
+                                    attn.data_ptr(), out.data_ptr(), o_part.data_ptr(), lse.data_ptr(),
                                     batch, q_len, num_blocks, max_blocks, hidden, q_heads, kv_heads, head_dim, eps, theta, scale)
     assert err == 0, f"CUDA error {err}"
     slots = inputs["position_ids"]

@@ -52,13 +52,13 @@ extern "C" int qwen3_model_paged(const void* input_ids, const void* positions, c
                                  const void* norm_w, const void* lm_head_w, void* const* k_pools, void* const* v_pools,
                                  void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                  void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
-                                 int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter, int q_heads,
+                                 void* o_part, void* lse, int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter, int q_heads,
                                  int kv_heads, int head_dim, int vocab, int num_layers, float eps, float theta, float scale,
                                  const void* rope_inv_freq, float rope_scale) {
     launch_qwen3_model_paged(input_ids, positions, q_mask, block_table, seq_lens, embed_w, input_norm_w, post_norm_w,
                              q_w, k_w, v_w, o_w, q_norm_w, k_norm_w, gate_w, up_w, down_w, norm_w, lm_head_w, k_pools, v_pools,
                              hidden_a, hidden_b, normed, sublayer, h1, q, k, v, q_tmp, k_tmp, attn, mlp_h, logits,
-                             batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim, vocab,
+                             o_part, lse, batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim, vocab,
                              num_layers, eps, Rope{theta, (const float*)rope_inv_freq, rope_scale}, scale);
     return finish_launches();
 }

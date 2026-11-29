@@ -17,7 +17,7 @@ def load(path):
                                    + [ctypes.c_float] * 3 + [ctypes.c_void_p, ctypes.c_float])
     lib.qwen3_model_kv.restype = ctypes.c_int
     lib.qwen3_model_paged.argtypes = ([ctypes.c_void_p] * 6 + [ctypes.POINTER(ctypes.c_void_p)] * 11 + [ctypes.c_void_p] * 2
-                                      + [ctypes.POINTER(ctypes.c_void_p)] * 2 + [ctypes.c_void_p] * 13 + [ctypes.c_int] * 11
+                                      + [ctypes.POINTER(ctypes.c_void_p)] * 2 + [ctypes.c_void_p] * 15 + [ctypes.c_int] * 11
                                       + [ctypes.c_float] * 3 + [ctypes.c_void_p, ctypes.c_float])
     lib.qwen3_model_paged.restype = ctypes.c_int
     return lib
@@ -146,6 +146,18 @@ def step_buffers(args, batch, q_len):
                                                                           torch.empty_like(k), torch.empty_like(q), mlp_h, logits]
 
 
+# kernels/attention.cuh DECODE_MAX_SPLITS: the most KV splits of a decode attention.
+DECODE_MAX_SPLITS = 64
+
+
+def decode_buffers(args, batch):
+    """Scratch of the split-KV decode attention (launch_paged_decode), shared by the layers: the partial outputs o_part
+    (batch, DECODE_MAX_SPLITS, q_heads, head_dim) and their log-sum-exp lse (batch, DECODE_MAX_SPLITS, q_heads), fp32."""
+    o_part = torch.empty(batch, DECODE_MAX_SPLITS, args["num_attention_heads"], args["head_dim"], device="cuda")
+    lse = torch.empty(batch, DECODE_MAX_SPLITS, args["num_attention_heads"], device="cuda")
+    return [o_part, lse]
+
+
 def model_scalars(args):
     """hidden, inter, q_heads, kv_heads, head_dim, vocab, num_layers, eps, theta, scale, rope inv_freq, rope scaling (the
     trailing arguments)."""
@@ -196,14 +208,18 @@ def forward_paged(lib, args, w, k_pools, v_pools, input_ids, positions, q_mask, 
     """One step of Qwen3ForCausalLM with a paged KV cache (qwen3_model_paged): the valid (q_mask) new tokens of every row,
     input_ids, positions, q_mask (batch, q_len) int64 on the GPU, are written to the row's blocks (block_table (batch,
     max_blocks) int32) at logical slot = position, then attend to the row's first seq_lens (batch,) int32 slots. Returns
-    the bf16 logits (batch, vocab) of the last position of every row on the GPU."""
+    the bf16 logits (batch, vocab) of the last position of every row on the GPU. Decode steps (q_len 1) also allocate
+    the split-KV scratch (decode_buffers)."""
     batch, q_len = input_ids.shape
     embed_w, norm_w, lm_head_w = head_weights(args, w)
     buffers = step_buffers(args, batch, q_len)
+    # The decode partials; prefill (q_len > 1) does not use them.
+    partials = decode_buffers(args, batch) if q_len == 1 else [None, None]
     scalars = model_scalars(args)
     err = lib.qwen3_model_paged(input_ids.data_ptr(), positions.data_ptr(), q_mask.data_ptr(), block_table.data_ptr(),
                                 seq_lens.data_ptr(), embed_w, *layer_weights(w, args["num_hidden_layers"]), norm_w, lm_head_w,
                                 pointers(k_pools), pointers(v_pools), *[t.data_ptr() for t in buffers],
+                                *[t.data_ptr() if t is not None else None for t in partials],
                                 batch, q_len, k_pools[0].shape[0], block_table.shape[1], *scalars)
     assert err == 0, f"CUDA error {err}"
     return buffers[-1]
