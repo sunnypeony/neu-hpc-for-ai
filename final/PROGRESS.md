@@ -19,8 +19,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 2 | final-stage-2-yarn | YaRN and long-context correctness | [#34](https://github.com/sunnypeony/neu-hpc-for-ai/pull/34) | Merged |
 | 3 | final-stage-3-linear | Linear kernels (C4, C5) | [#35](https://github.com/sunnypeony/neu-hpc-for-ai/pull/35) | Merged |
 | 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | Merged |
-| 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) | [#37](https://github.com/sunnypeony/neu-hpc-for-ai/pull/37) | PR opened |
-| 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
+| 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) | [#37](https://github.com/sunnypeony/neu-hpc-for-ai/pull/37) | Merged |
+| 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | PR_LINK | PR opened |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
 | 6 |  | MoE module |  | Not started |
 | 7 |  | MoE model and server (single H200) |  | Not started |
@@ -663,6 +663,165 @@ Status values: Not started / In progress / PR opened / Merged.
 - Decode step time by batch size (median over the W1-W6 step logs): 1: 12.7 ms, 2: 12.8, 4: 13.2, 8: 15.0, 16: 18.9, 24: 25.9, 32: 26.4
   (Stage 3b: 38.6 / 27.3 / 36.4 / 46.6 / 64.4 / — / 26.9); the step time now grows with the batch
 
+## Stage 4 output
+- Step 1, bottleneck (2026-11-29, Modal H200, code of `final` at e24954b, uncommitted harness: one decode step of Qwen3-4B with
+  `--rope-scaling` through `model_lib.forward_paged` at batch 1, nsys with `--capture-range=cudaProfilerApi` around the 6th step):
+
+  | Context | Step (nsys kernel sum) | `paged_attention_kernel` (36 launches) | share |
+  |---|---|---|---|
+  | 4096 | 14.07 ms | 3.883 ms | 27.6 % |
+  | 32768 | 38.06 ms | 27.896 ms | 73.3 % |
+  | 131072 | 119.54 ms | 109.202 ms | 91.4 % |
+
+  ncu of one 131072 launch (`--clock-control none`): grid 32 CTAs (0.24 waves on 132 SMs), 384 threads, REG 168, 65.7 KB static
+  shared, theoretical occupancy 18.75 % (achieved 9.8 %), DRAM 192 GB/s (4 % of peak), tensor (HMMA pipe) 21.6 % of active cycles,
+  3.05 ms. Attention is the main cost at 131072, as expected
+- Step 2, TMA (`cuobjdump -sass`): `paged_attention_kernel` **already loads Q / K / V with TMA** (`<128>`: UTMALDG 6, HGMMA 12;
+  `<64>`: UTMALDG 3), the 11 LDG are the scalar block-table / seq_lens loads and the int64 position / q_mask tiles. head_dim and
+  KV_BLOCK are template constants and every stride of the Q / pool / output views is a product of them, so the compiler already
+  knows the 16-byte divisibility; the remaining runtime values (batch, q_len, q_heads = 32 / 4, kv_heads = 8 / 2, num_blocks)
+  are not multiples of 16, so no valid `assume_divisible` declaration is left to add. No change to `paged_attention_kernel`
+  (bitwise identical by construction, time unchanged); the new kernels get TMA the same way (below)
+- Step 3, experiments (uncommitted harness `split_bench.cu`, Modal H200, Qwen3-4B shapes: 32 / 8 heads, head_dim 128; random
+  bf16 pools, random block tables, enough rotating copies of the pool and block table to exceed 400 MB per timing loop; CUDA
+  events; every variant checked against `paged_attention_kernel`, max |diff| 6.1e-5 at 32 splits)
+  - Round A, batch 1, context 131072, 32 splits (chunk 64 blocks + 1 block in split 31); KV bytes 537 MB:
+
+    | Grouping, tile rows | split + merge (µs) | split only (µs) | DRAM (split) | REG / STACK | SASS |
+    |---|---|---|---|---|---|
+    | current `paged_attention_kernel` (64 rows, 1 valid) | 3031.3 | — | 177 GB/s | 168 / 0 | HGMMA, UTMALDG |
+    | per query head, 1 row | 1361.4 | 1357.2 | 396 GB/s | 255 / 16 | no tensor, LDG |
+    | per query head, 16 rows | 623.2 | 616.6 | 871 GB/s | 255 / 0 | HMMA, UTMALDG |
+    | per query head, 32 rows | 821.2 | 813.3 | 660 GB/s | 255 / 8 | HMMA, UTMALDG (Q only) |
+    | per KV head (4 query heads), 4 rows | 695.5 | 679.6 | 790 GB/s | 255 / 1040 | no tensor, LDL / STL |
+    | **per KV head, 16 rows** | **171.0** | **167.7** | **3202 GB/s** | 255 / **0** | **HMMA, UTMALDG** |
+    | per KV head, 32 rows | 224.5 | 211.8 | 2535 GB/s | 255 / 8 | HMMA, LDG |
+
+    Chosen: one CTA per KV head with a 16-row query tile (fastest, STACK 0; 17.7x the current kernel at this point)
+  - Round B, per KV head / 16 rows, split + merge time in µs (all rows at the same context; current = `paged_attention_kernel`):
+
+    | Context | Batch | current | 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | rule |
+    |---|---|---|---|---|---|---|---|---|---|---|---|
+    | 4096 | 1 | 106.9 | 90.0 | 49.1 | 28.9 | 19.0 | **16.5** | 19.6 | 26.8 | 51.5 | 16 (best) |
+    | 4096 | 8 | 205.9 | 88.0 | **49.6** | 56.1 | 64.4 | 82.3 | 106.2 | 162.6 | 320.7 | 2 (best) |
+    | 4096 | 32 | 770.7 | **171.1** | 181.2 | 197.8 | 223.2 | 280.9 | 390.5 | 622.1 | 1255.3 | 1 (best) |
+    | 32768 | 1 | 769.2 | 661.1 | 338.4 | 172.2 | 85.2 | **49.8** | 55.8 | 64.3 | 87.5 | 16 (best) |
+    | 32768 | 8 | 1453.3 | 602.6 | **305.9** | 312.0 | 321.2 | 336.7 | 365.5 | 413.3 | 535.9 | 2 (best) |
+    | 32768 | 32 | 5503.5 | **1194.0** | 1204.4 | 1228.9 | 1255.1 | 1302.4 | 1406.6 | 1603.3 | 2089.9 | 1 (best) |
+    | 131072 | 1 | 3002.7 | 2617.9 | 1322.7 | 628.1 | 304.5 | **158.9** | 164.9 | 174.6 | 196.3 | 16 (best) |
+    | 131072 | 8 | 5648.9 | 2361.0 | **1184.5** | 1191.0 | 1198.9 | 1214.0 | 1246.5 | 1295.9 | 1419.0 | 2 (best) |
+    | 131072 | 32 | 21745.0 | **4703.6** | 4723.6 | 4770.5 | 4765.2 | 4832.0 | 4871.2 | 5075.2 | 5618.3 | 1 (best) |
+
+    The best cell is always the split count that fills one wave of 132 SMs: batch × kv_heads × splits = 128 (batch 1, 8) or the
+    smallest above it (batch 32: 256 CTAs at 1 split). Batch 32 at 131072 reaches 3.65 TB/s. Extra check at short contexts
+    (batch 1, 2, 4; contexts 128-2048, 15 more cells): splits beyond the KV length cost almost nothing while they fit in one
+    wave, so the minimum is one KV block per split. **Rule** (`decode_splits`): the largest power of two with batch × kv_heads ×
+    splits ≤ SM count and splits ≤ max_blocks, at least 1 (at most 64); chunk = ceil(max_blocks / splits). It picks the
+    measured best in all 9 cells above and is within 10 % in all 15 short-context cells (worst: context 128, batch 2, 2 splits
+    10.8 µs vs 10.5 µs best, +3 %; context 128 batch 1 10.2 vs 10.0). Raw short-context cells (µs, splits 1 / 2 / 4 / 8 / 16):
+    128: b1 10.1 / 10.2 / 10.0 / 10.1 / 10.3, b2 11.1 / 10.8 / 10.5 / 11.2 / 15.3, b4 10.9 / 10.3 / 10.3 / 15.5 / 25.2;
+    256: b1 12.6 / 10.5 / 10.2 / 10.1 / 10.3, b2 13.0 / 10.9 / 10.2 / 10.5 / 15.4, b4 13.5 / 11.6 / 11.0 / 15.7 / 25.3;
+    512: b1 17.8 / 13.0 / 10.9 / 10.2 / 10.5, b2 18.3 / 13.5 / 11.9 / 11.2 / 15.6, b4 18.6 / 14.3 / 12.8 / 16.4 / 25.5;
+    1024: b1 28.0 / 18.3 / 13.8 / 11.6 / 11.4, b2 28.7 / 18.7 / 14.4 / 12.6 / 16.4, b4 29.1 / 19.2 / 16.7 / 20.1 / 26.5;
+    2048: b1 48.2 / 28.6 / 18.8 / 14.5 / 12.9, b2 49.3 / 29.4 / 19.3 / 16.7 / 20.0, b4 50.2 / 29.2 / 20.8 / 27.4 / 32.8
+- Step 4, implementation (`kernels/attention.cuh`): `split_decode_kernel<D>` (grid (splits, kv_heads, batch), `DECODE_ROWS` = 16;
+  q / partial-output views start at the KV head's first query head, `groups` valid rows; same numerics as `paged_attention_kernel`:
+  fp32 scores, max, exponentials, l and acc, p rounded to bf16 for the PV MMA; writes o = acc / l and lse = m + log l in fp32,
+  o 0 and lse -FLT_MAX for a chunk past seq_len), `merge_decode_kernel<D, ST>` (grid (q_heads, batch); ST = the power of two ≥
+  splits, 1-64), `decode_splits` (SM count from `cudaDevAttrMultiProcessorCount`, cached), `launch_paged_decode`;
+  `launch_qwen3_attention_paged` takes it for q_len = 1. **The merge always runs, also for one split** (one code path; at one split
+  w = 1 and the output is acc / l rounded once, as before). Prefill unchanged. Scratch: `model_lib.decode_buffers(args, batch)`
+  allocates per decode step, next to `step_buffers` in `forward_paged` (from torch's caching allocator), `o_part` (batch, 64,
+  q_heads, head_dim) and `lse` (batch, 64, q_heads) fp32: 1 MiB + 8 KiB per row for Qwen3-4B (32 MiB at batch 32), 0.5 MiB per
+  row for Qwen3-0.6B; prefill steps pass null pointers. The two pointers go through the paged call sequences and the
+  `qwen3_model_paged` / `qwen3_paged_attention` entry points (CLAUDE.md "Split-KV decode attention")
+- Resource usage and SASS (`libqwen3_model.so`, static counts): `split_decode_kernel<128>` REG 255, **STACK 0**, SHARED 114304,
+  HMMA 160, UTMALDG 14, UTMASTG 4; `<64>` REG 255, STACK 0, SHARED 58872, HMMA 80, UTMALDG 4; `merge_decode_kernel<128 / 64, 1-64>`
+  REG 255, STACK 0, SHARED 2192-36120, UTMALDG, no tensor (none needed); `paged_attention_kernel` unchanged (REG 168, STACK 0)
+- Step 5, correctness (Modal H200, 2026-11-29, databases regenerated in the container):
+  - New paged module test cases (`tests/kv_attention_inputs.py` `DECODE_CASES`, own generators, appended after the PAGED_CASES, so the
+    26 earlier cases are unchanged; ids now 1-16 Qwen3-4B sizes and 17-32 small sizes; the old small-size ids 14-26 are now 17-29).
+    The cache of these cases is built with the module's own k_proj / k_norm / RoPE / v_proj (HF's eager prefill over 10000 tokens
+    is too slow on the CPU) and one HF forward appends the new token; checked bitwise against `kv_case` (HF prefill) on [70, 30],
+    [129], [200, 3, 64] in both configurations. Splits for 132 SMs (4B / small):
+
+    | id | valid lengths | max_blocks | splits, chunk (4B) | splits, chunk (small) | covers |
+    |---|---|---|---|---|---|
+    | 14 / 30 | [8193] | 129 | 16, 9 (split 14: 3 blocks, 15 empty) | 64, 3 (splits 43-63 empty) | > 1 split, context not a multiple of the chunk, context ≥ 8192 |
+    | 15 / 31 | [10000, 300] | 157 | 8, 20 | 32, 5 | row 1 shorter than one chunk (4B), its splits 1-7 / 1-31 past seq_len, ≥ 8192 |
+    | 16 / 32 | [9000, 4500, 40] | 141 | 4, 36 | 16, 9 | row 1 ends inside split 2 / 8, row 2 < 1 block, ≥ 8192 |
+
+    The earlier decode cases now also take the split path: ids 1-3, 8, 9 (17-19, 24, 25) with 1, 1, 4, 2, 2 splits (small: 1, 1, 4,
+    2, 2), e.g. [200, 60, 1] with 4 splits of 1 block (rows 1-2 have empty splits)
+  - TOL derivation (CPU replay: HF's bf16 q / k / v and o_proj, attention with the kernels' numerics — `paged_attention_kernel` for
+    prefill, the same splits, online softmax per chunk, partial o / lse and the merge for decode; fp32 reference: the whole module
+    in fp32 from the same hidden states, no intermediate rounding; metric of `tests/runner.py`), 32 cases:
+    - replay vs HF **2^-3.86 (6.91e-2)**: case 13 (prefill 193 / 129 / 5), row 0, token 13, column 1820
+    - HF vs fp32 **2^-3.53 (8.65e-2)**: case 29 (small, prefill 193 / 129 / 5), row 1, token 70, column 37 (the Stage 1 worst)
+    - replay vs fp32 **2^-3.70 (7.71e-2)**: case 13, row 1, token 66, column 1716; below 2 x HF vs fp32
+    - decode cases only: replay vs HF 5.70e-2 (case 16, row 2: the 40-token row, column 2301), HF vs fp32 5.98e-2 (case 15, row 1,
+      column 0), replay vs fp32 4.61e-2 (case 15, row 1, column 1208)
+    - **TOL = 2^-3 kept** (margin 1.8x). GPU vs HF worst 7.845e-2 (case 13, prefill, as in Stage 1); decode cases GPU vs HF at most
+      5.92e-2 (case 16)
+  - Module tests (same max errors as Stage 3c): MLP 36 / 36 (3.906e-3), RMSNorm 22 / 22, RoPE 8 / 8 and +yarn 6 / 6,
+    `eager_attention_forward` 15 / 15, `Qwen3Attention` 10 / 10, `Qwen3DecoderLayer` 15 / 15, `Qwen3ForCausalLM` 10 / 10, +cache
+    14 / 14, **+paged 32 / 32** (6.250e-2)
+  - D / E / L, all PASS; D unchanged everywhere (0.877 / 0.444, YaRN 0.796 / 0.603); baseline and kv identical to Stage 3c in every
+    number (0.6B L 0.949, YaRN 1.102; 4B L 1.207, YaRN 1.521; same E). paged / full against Stage 3c:
+
+    | Model / mode | E (same / near ties, gaps) | L worst (Stage 3c) |
+    |---|---|---|
+    | 0.6B paged / full | 3 same + prompt 1 (gap 0.125) / 4 same + requests 0, 1, 6 (0.125 each) | 0.881 (0.906) / request 3 step 3 1.276 (1.233) |
+    | 4B paged / full | 4 same (Stage 3c: prompt 1 near tie) / 4 same + requests 4, 5, 6 (0.125, 0.125, 0.375) | 1.079 (1.079) / request 1 step 0 1.495 (1.495) |
+    | 0.6B YaRN paged / full | 1 same (gaps 0, 0, 0.0625) / 2 same (gaps 0, 0, 0.0625, 0, 0.125) | 0.783 (1.055) / 0.981 (1.168) |
+    | 4B YaRN paged / full | 4 same / 5 same + requests 4, 5 (0.125, 0.25) | 1.005 (1.218) / request 3 step 16 1.526 (1.378) |
+
+  - 40K (YaRN): L PASS, worst decode step 15 1.311 (Stage 3c: step 16 1.645); E PASS with a near tie at step 7, gap 0.5 (Stage 3c:
+    identical to HF; the same step as Stage 3 / 3b). Needle (131072, decodes at 131072-131085): "The secret passphrase is
+    **violet-anchor-73**." PASS
+- Step 6, performance (Modal H200, 2026-11-29, code at the Stage 4 commit; vLLM numbers from Stage 0 / 3):
+  - `sweep` (`--rope-scaling`):
+
+    | Input | Our TTFT (ms) | Our ITL (ms) | TTFT ratio | ITL ratio | Stage 3c TTFT / ITL (ms) |
+    |---|---|---|---|---|---|
+    | 4096 | 261.8 | 13.328 | 2.7 | 3.7 | 249.7 / 15.700 |
+    | 8192 | 468.5 | 13.349 | 2.8 | 3.6 | 442.5 / 19.163 |
+    | 16384 | 1107.8 | 13.795 | 3.0 | 3.6 | 1087.4 / 26.051 |
+    | 32768 | 2927.9 | 14.572 | 2.9 | 3.5 | 2852.3 / 39.916 |
+
+    Prefill forwards 198.7 / 430.6 / 1029.9 / 2771.8 ms (prefill unchanged; TTFT within run-to-run variation). Decode fit (56 steps,
+    contexts 4097-32782): **12.85 ms + 0.041 µs per context token** (Stage 3c: 12.14 ms + 0.839 µs): the per-token cost fell 20x
+  - Weekly 128K with YaRN (`long128k`, 1 warm-up + 3 measured): 0 errors; TTFT **29440.5 ms** (p50 29419.3, max 29537.5), ITL
+    **18.258 ms** (p50 18.161, max 18.465); **2.8x / 2.3x of vLLM** (Stage 3c: 29587.7 / 121.024 ms, 2.8x / 15.2x). Prefill forwards
+    28.86-29.07 s; 1016 decode steps at contexts 131073-131326 average 18.07 ms (fit above: 12.85 + 5.4 = 18.2 ms at 131072).
+    Row in `benchmark/weekly_report.md`
+  - AIPerf W1-W6 (Qwen3-4B, `full --max-batch-size 32 --num-kv-blocks 6400 --log-steps`, plain RoPE; W6 at the Stage 3 rates; vLLM
+    from Stage 3; every run exit 0, 0 errors):
+
+    | Workload | Configuration | Our TTFT (ms) | vLLM TTFT | TTFT ratio | Our ITL (ms) | vLLM ITL | ITL ratio | Output tok/s ours / vLLM (W6: req/s) | Stage 3c TTFT / ITL (ms) |
+    |---|---|---|---|---|---|---|---|---|---|
+    | W1 | isl128 | 20.0 | 12.3 | 1.6 | 12.29 | 3.368 | 3.6 | 80.9 / 289.7 | 19.5 / 12.47 |
+    | W1 | isl512 | 33.7 | 15.2 | 2.2 | 12.37 | 3.408 | 3.6 | 79.6 / 284.2 | 33.0 / 12.83 |
+    | W1 | isl2048 | 96.0 | 37.5 | 2.6 | 12.48 | 3.468 | 3.6 | 76.0 / 266.8 | 94.6 / 14.15 |
+    | W2 | c1 | 33.8 | 15.2 | 2.2 | 12.28 | 3.382 | 3.6 | 80.2 / 286.6 | 34.2 / 13.00 |
+    | W2 | c4 | 81.1 | 34.1 | 2.4 | 13.13 | 3.488 | 3.8 | 292.1 / 1068.9 | 88.3 / 13.45 |
+    | W2 | c8 | 165.0 | 66.4 | 2.5 | 14.14 | 3.616 | 3.9 | 520.7 / 1938.5 | 157.4 / 15.59 |
+    | W2 | c16 | 301.2 | 100.2 | 3.0 | 16.65 | 3.946 | 4.2 | 846.5 / 3389.9 | 334.1 / 19.87 |
+    | W2 | c32 | 587.7 | 172.7 | 3.4 | 19.75 | 4.76 | 4.1 | 1320.8 / 5244.8 | 529.7 / 25.67 |
+    | W3 | isl2048-osl32 | 634.4 | 193.2 | 3.3 | 17.07 | 5.554 | 3.1 | 219.4 / 692.8 | 638.3 / 19.93 |
+    | W3 | isl128-osl512 | 69.2 | 69.7 | 1.0 | 14.47 | 3.56 | 4.1 | 548.5 / 2158.5 | 70.0 / 15.32 |
+    | W4 | osl256-std128 | 70.8 | 39.4 | 1.8 | 15.07 | 3.877 | 3.9 | 472.1 / 1790.7 | 75.2 / 16.15 |
+    | W5 | isl1024-osl256-c32 | 1132.0 | 301.0 | 3.8 | 21.33 | 5.415 | 3.9 | 1245.4 / 4855.4 | 1180.8 / 28.90 |
+    | W6 | 0.5 req/s | 39.2 (p99 56.2) | 22.0 | 1.8 | 12.95 | 3.404 | 3.8 | 0.488 / 0.492 | 39.4 / 13.36 |
+    | W6 | 1.0 req/s | 38.9 (p99 51.3) | 22.2 | 1.8 | 13.37 | 3.446 | 3.9 | 0.963 / 0.981 | 38.3 / 13.96 |
+    | W6 | 1.5 req/s | 41.3 (p99 57.1) | 23.8 | 1.7 | 14.02 | 3.473 | 4.0 | 1.426 / 1.466 | 40.9 / 15.00 |
+    | W6 | 2.0 req/s | 41.5 (p99 61.0) | 24.4 | 1.7 | 14.53 | 3.515 | 4.1 | 1.877 / 1.947 | 42.0 / 15.71 |
+
+    Every configuration within 10x of vLLM: TTFT 1.0-3.8x, ITL 3.1-4.2x (Stage 3c: 3.6-5.4x). The ITL gains grow with batch and
+    context (W5 28.90 → 21.33 ms, W2 c32 25.67 → 19.75 ms); single short requests gain ~0.2-1.7 ms. W6 2.0 req/s sustained (1.877)
+  - Decode step time by batch size (median over the W1-W6 step logs): 1: 12.2 ms, 2: 12.3, 4: 12.8, 8: 13.9, 16: 16.0, 32: 19.3
+    (Stage 3c: 12.7 / 12.8 / 13.2 / 15.0 / 18.9 / 26.4)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -670,6 +829,7 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 4: decode (q_len = 1) of the paged / full modes uses split-KV attention: one CTA per (split, KV head, row) with a 16-row query tile (Round A), splits = the largest power of two with batch × kv_heads × splits ≤ SM count and splits ≤ max_blocks (Round B); the merge always runs (also for one split); scratch allocated per decode step (`model_lib.decode_buffers`, batch × 64 splits); `paged_attention_kernel` (prefill) unchanged: its loads already use TMA, so no `assume_divisible` was added (Step 2)
 - Stage 3c: on the ALIGN16 path, 32 x 16 x 64 for every m <= 127 in both kernels (benchmark: faster or equal at every m <= 32); the BM 1-16 ALIGN16 instantiations removed; the unaligned path keeps the Stage 3 tiles
 - Stage 3b (user decision): variant C — masked loads with `assume_divisible(n, 16)` / `assume_divisible(k, 16)` under a template flag `ALIGN16`, chosen by `with_align16` when `n % 16 == 0 && k % 16 == 0`, Stage 3 kernel otherwise; no padding of m, no latency hints, tiles and W layout unchanged
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
@@ -677,4 +837,6 @@ Status values: Not started / In progress / PR opened / Merged.
 ## Open items
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
-- Stage 3c: W1-W6 are within 10x of vLLM (TTFT 1.0-3.9x, ITL 3.6-5.4x); the weekly 128K ITL is 15.2x (decode attention, C7: about 110 of the 121 ms of a step at 131K context)
+- Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step
+  at batch 1 is 12.85 ms + 0.041 µs per context token: the constant part (linear / MLP kernels, about 12 ms at batch 1) now dominates the ITL;
+  the 128K TTFT (29.4 s, 2.8x) is the prefill attention
