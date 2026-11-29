@@ -9,8 +9,19 @@ import torch
 
 from tests.runner import run_tests
 
-# Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)).
-TOL = 2.0 ** -4
+# Tolerance policy: |actual - expected| <= TOL * (|expected| + mean(|expected|)) over every token (pad tokens included).
+# TOL derivation (final Stage 6): a CPU replay of the kernels' numerics (bf16 router logits, fp32 softmax / top-k /
+# renormalization, bf16 weights, fp32 gate / up with h rounded once, y = bf16(h @ down^T), bf16(y * w) added in ascending
+# expert order with a bf16 rounding per add) against HF (experts_implementation "eager") and an unrounded fp32 block, over
+# the 18 cases:
+#   replay vs HF   2^-4.09 (5.88e-2): case 12 (hidden 32, 8 experts / top 2, 600 tokens), token 47, column 1
+#   HF vs fp32     2^0.65 (1.57): case 17 (30B-A3B sizes, left-padded batch), token 83 (a pad token, x 100), column 1613
+#   replay vs fp32 2^0.64 (1.55): case 17, token 83, column 1613
+# In the two left-padded cases (11, 17) the fp32 block picks other experts than HF bf16 and the replay at some pad tokens
+# (inputs scaled by PAD_SCALE); replay and HF agree there (replay vs HF 2.54e-2 / 3.86e-2). Over the other 16 cases HF vs
+# fp32 is at most 4.80e-2 (case 16) and replay vs fp32 at most 4.86e-2 (case 18), below 2 x HF vs fp32. TOL = 2^-3
+# (2.1x the worst replay vs HF; 2^-4 would leave 1.06x).
+TOL = 2.0 ** -3
 
 lib = ctypes.CDLL(sys.argv[2])
 lib.qwen3_moe.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int] * 6
