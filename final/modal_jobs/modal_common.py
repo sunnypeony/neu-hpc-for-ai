@@ -20,6 +20,8 @@ hf_cache = modal.Volume.from_name("final-hf-cache", create_if_missing=True)
 TOKENIZERS_CPP = "/opt/tokenizers-cpp"
 TOKENIZERS_CPP_COMMIT = "c586c52f93f7b060753bd2388eb96a105cb7374d"
 NLOHMANN_JSON = "/opt/nlohmann"
+NCCL = "2.32.3-1+cuda13.4"
+OPENMPI = "4.1.6-7ubuntu2"
 
 image = (
     modal.Image.from_registry("nvidia/cuda:13.4.3-devel-ubuntu24.04", add_python="3.12")
@@ -34,6 +36,10 @@ image = (
     # The HTTP server (server/http_server.py), and AIPerf in its own venv (modal_jobs/aiperf_common.py).
     .pip_install("fastapi==0.146.0", "uvicorn==0.54.0", "uv")
     .run_commands(INSTALL_AIPERF)
+    # The data-parallel server (server/dp_*.py, final Stage 11): ZMQ between its processes, httpx in its load balancer.
+    .pip_install("pyzmq==27.1.0", "httpx==0.28.1")
+    # Part 2 (multigpu/a2a_mock.cu): NCCL (the version the base image already ships, pinned) and Open MPI (Ubuntu 24.04).
+    .apt_install(f"libnccl2={NCCL}", f"libnccl-dev={NCCL}", f"openmpi-bin={OPENMPI}", f"libopenmpi-dev={OPENMPI}")
     .env({"HF_HOME": HF_HOME})
     .workdir(WORKDIR)
     .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "build", "docs", ".venv", "__debug__", ".DS_Store"])
@@ -47,6 +53,9 @@ NVCC_PROGRAM = ["nvcc", "--enable-tile", "-std=c++20", "-arch=sm_90"]
 INCLUDE_KERNELS = "-Ikernels"
 PROGRAM_FLAGS = [f"-I{TOKENIZERS_CPP}/include", f"-I{NLOHMANN_JSON}", f"-L{TOKENIZERS_CPP}/rust/target/release",
                  "-ltokenizers_c", "-ldl", "-lpthread", "-lm"]
+
+# Multi-GPU programs (multigpu/<x>.cu): Open MPI's headers and library, and NCCL.
+MPI_FLAGS = ["-I/usr/lib/x86_64-linux-gnu/openmpi/include", "-lmpi", "-lnccl"]
 
 
 def compile_module(module):
