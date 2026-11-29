@@ -3,6 +3,7 @@ Inputs hidden_states, position_ids, attention_mask; the expected output is the l
 
 Usage (from final/): python -m tests.generate_decoder_layer_test build/decoder_layer_test.db
 """
+import copy
 import sys
 
 import torch
@@ -66,13 +67,14 @@ with Session(engine) as session:
 
     # Qwen3MoeDecoderLayer (final Stage 6, after the dense modules so that their draws are unchanged): the MLP is the
     # sparse MoE block (HF experts_implementation "eager"); a case is drawn again while a valid token's router is a near
-    # tie (tests/moe_inputs.py).
+    # tie (tests/moe_inputs.py layer_near_ties, against an fp32 copy of the layer).
     args = MOE_LAYER_ARGS | COMMON_MODULE_ARGS
     config_args = {name: value for name, value in args.items() if name != "layer_idx"}
     config = Qwen3MoeConfig(**config_args, attn_implementation="eager", experts_implementation="eager")
     layer = Qwen3MoeDecoderLayer(config, layer_idx=args["layer_idx"])
     init_moe_decoder_layer(layer)
     layer = layer.to(torch.bfloat16)
+    layer_fp32 = copy.deepcopy(layer).float()
     rope = Qwen3RotaryEmbedding(config)
     module = db.Module(class_name="Qwen3MoeDecoderLayer", weights=save(layer.state_dict()))
     for name, value in args.items():
@@ -87,11 +89,15 @@ with Session(engine) as session:
         def draw():
             case["hidden_states"] = scale_pad(torch.randn(batch, seq_len, args["hidden_size"]), attention_mask, 1)
             with torch.no_grad():
+                x = case["hidden_states"].float()
+                layer_fp32(x, additive_mask(attention_mask).float(), position_ids, use_cache=False,
+                           position_embeddings=rope(x, position_ids))
                 position_embeddings = rope(case["hidden_states"], position_ids)
                 return layer(case["hidden_states"], additive_mask(attention_mask), position_ids, use_cache=False,
                              position_embeddings=position_embeddings)
 
-        output, n = draw_without_near_ties([layer.mlp], args["num_experts_per_tok"], attention_mask != 0, draw)
+        output, n = draw_without_near_ties([layer.mlp], [layer_fp32.mlp], args["num_experts_per_tok"], attention_mask != 0,
+                                           draw)
         draws.append(n)
         inputs = {"hidden_states": case["hidden_states"], "position_ids": position_ids, "attention_mask": attention_mask}
         module.cases.append(db.TestCase(inputs=save(inputs), outputs=save({"0": output})))

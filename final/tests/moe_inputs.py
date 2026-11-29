@@ -47,18 +47,38 @@ MOE_LAYER_ARGS = {"hidden_size": 192, "intermediate_size": 320, "moe_intermediat
 # (seq_len, valid lengths): shorter than attention_inputs.MASKS, so that a case without router near ties is drawn in a
 # few tries (each valid token of each MoE layer is a near tie with probability about 0.02 at 8 experts / top 2).
 MOE_MASKS = [(1, [1]), (19, [19, 7, 1]), (37, [37, 37]), (40, [40, 25])]
-MAX_DRAWS = 200
+# The model test (two MoE layers, larger router drift in the second one): shorter still; with the 37 / 40-token cases no
+# case without near ties came up in 5000 draws.
+MOE_MODEL_MASKS = [(1, [1]), (7, [7, 3]), (12, [12, 9]), (19, [19, 7, 1])]
+MAX_DRAWS = 5000
 
 
-def draw_without_near_ties(blocks, top_k, valid, draw):
-    """Call draw() (it draws a case and runs the HF module, returning its output) until no valid token (valid: (batch,
-    seq_len) bool) of any MoE block of blocks is a router near tie; returns (output, number of draws)."""
+# Inside a decoder layer the router input (post_attention_layernorm output) carries the roundings of attention and the
+# norms, so the router logits of two implementations differ by much more than 1 ulp: HF bf16 against HF fp32 (same
+# weights) 26-163 ulps at the 99th percentile in the Stage 6 decoder layer / model cases (and a different top-k set at
+# 2 of 459 tokens). There a token is a near tie when HF bf16's top_k-th - (top_k + 1)-th logit gap is at most 2 x its
+# largest |HF bf16 - HF fp32| router logit difference (our error against HF can be the sum of two such errors) plus
+# ROUTER_MARGIN_ULPS ulps.
+def layer_near_ties(logits_bf16, logits_fp32, top_k):
+    """(tokens,) bool: near ties of a router inside a layer (see above)."""
+    top = logits_bf16.float().topk(top_k + 1, dim=-1).values
+    gap = top[:, top_k - 1] - top[:, top_k]
+    drift = (logits_bf16.float() - logits_fp32.float()).abs().amax(-1)
+    return near_ties(logits_bf16, top_k) | (gap <= 2 * drift)
+
+
+def draw_without_near_ties(blocks, blocks_fp32, top_k, valid, draw):
+    """Call draw() (it draws a case and runs the HF module in bf16 and its fp32 copy, returning the bf16 output) until no
+    valid token (valid: (batch, seq_len) bool) of any MoE block (blocks, and blocks_fp32 the same blocks of the fp32 copy)
+    is a router near tie (layer_near_ties); returns (output, number of draws)."""
     for draws in range(1, MAX_DRAWS + 1):
         logits = []
+        logits_fp32 = []
         hooks = [router_logits_hook(block, logits) for block in blocks]
+        hooks += [router_logits_hook(block, logits_fp32) for block in blocks_fp32]
         output = draw()
         for hook in hooks:
             hook.remove()
-        if not any(near_ties(l, top_k)[valid.reshape(-1)].any() for l in logits):
+        if not any(layer_near_ties(l, l32, top_k)[valid.reshape(-1)].any() for l, l32 in zip(logits, logits_fp32)):
             return output, draws
     raise RuntimeError(f"no case without router near ties in {MAX_DRAWS} draws")

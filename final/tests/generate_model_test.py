@@ -3,6 +3,7 @@ Inputs input_ids, position_ids, attention_mask; the expected output is logits.
 
 Usage (from final/): python -m tests.generate_model_test build/model_test.db
 """
+import copy
 import sys
 
 import torch
@@ -13,7 +14,7 @@ from transformers import Qwen3Config, Qwen3ForCausalLM, Qwen3MoeConfig, Qwen3Moe
 from schema import db
 from tests.attention_inputs import MASKS, padding_mask, position_ids_for
 from tests.layer_init import init_decoder_layer, init_moe_decoder_layer, projections
-from tests.moe_inputs import MOE_LAYER_ARGS, MOE_MASKS, draw_without_near_ties
+from tests.moe_inputs import MOE_LAYER_ARGS, MOE_MODEL_MASKS, draw_without_near_ties
 
 # Qwen3-0.6B sizes (from its config.json); the small decoder layer configuration (hidden_size != q heads * head_dim,
 # groups = 2, hidden_size and intermediate_size not multiples of the tiles).
@@ -79,7 +80,8 @@ with Session(engine) as session:
 
     # Qwen3MoeForCausalLM (final Stage 6, after the dense modules): the MoE decoder layer configuration with 3 layers,
     # layer 1 in mlp_only_layers (a dense Qwen3MoeMLP of intermediate_size), lm_head not tied (as Qwen3-30B-A3B);
-    # HF experts_implementation "eager"; a case is drawn again while a valid token's router is a near tie in layer 0 or 2.
+    # HF experts_implementation "eager"; a case is drawn again while a valid token's router is a near tie in layer 0 or 2
+    # (tests/moe_inputs.py layer_near_ties, against an fp32 copy of the model).
     args = MOE_LAYER_ARGS | COMMON_MODULE_ARGS | {"tie_word_embeddings": False, "mlp_only_layers": [1],
                                                   "decoder_sparse_step": 1}
     config = Qwen3MoeConfig(**args, attn_implementation="eager", experts_implementation="eager")
@@ -101,9 +103,11 @@ with Session(engine) as session:
     for name, value in args.items():
         # mlp_only_layers is stored as text (a module argument is a scalar); tests/run_model.py reads it back.
         module.args.append(db.ModuleArg(name=name, value=",".join(map(str, value)) if isinstance(value, list) else value))
+    model_fp32 = copy.deepcopy(model).float()
     moe_blocks = [layer.mlp for layer in model.model.layers if not hasattr(layer.mlp, "gate_proj")]
+    moe_blocks_fp32 = [layer.mlp for layer in model_fp32.model.layers if not hasattr(layer.mlp, "gate_proj")]
     draws = []
-    for seq_len, lengths in MOE_MASKS:
+    for seq_len, lengths in MOE_MODEL_MASKS:
         batch = len(lengths)
         attention_mask = padding_mask(seq_len, lengths)
         position_ids = position_ids_for(attention_mask)
@@ -112,10 +116,13 @@ with Session(engine) as session:
         def draw():
             case["input_ids"] = torch.randint(args["vocab_size"], (batch, seq_len))
             with torch.no_grad():
+                model_fp32(input_ids=case["input_ids"], attention_mask=attention_mask, position_ids=position_ids,
+                           use_cache=False)
                 return model(input_ids=case["input_ids"], attention_mask=attention_mask, position_ids=position_ids,
                              use_cache=False).logits
 
-        logits, n = draw_without_near_ties(moe_blocks, args["num_experts_per_tok"], attention_mask != 0, draw)
+        logits, n = draw_without_near_ties(moe_blocks, moe_blocks_fp32, args["num_experts_per_tok"], attention_mask != 0,
+                                           draw)
         draws.append(n)
         inputs = {"input_ids": case["input_ids"], "position_ids": position_ids, "attention_mask": attention_mask}
         module.cases.append(db.TestCase(inputs=save(inputs), outputs=save({"logits": logits})))
