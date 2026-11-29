@@ -65,6 +65,13 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     `cargo build --release` in `rust/` to get the static library `libtokenizers_c.a`; programs use its C API (`include/tokenizers_c.h`) through `engine/tokenizer.h`
   - The single header `json.hpp` of nlohmann/json v3.11.3 (GitHub release), placed at `/opt/nlohmann/nlohmann/json.hpp`
   - The executables do not depend on Python at run time (the tokenizer library is linked statically)
+- Multi-GPU programs (final Stage 8, `multigpu/a2a_mock.cu`): one MPI process per GPU (`cudaSetDevice(rank)`), the NCCL unique id
+  created by rank 0 and broadcast with `MPI_Bcast`, then `ncclCommInitRank`. The image installs, pinned (`modal_common.NCCL`,
+  `modal_common.OPENMPI`), `libnccl2` / `libnccl-dev` 2.32.3-1+cuda13.4 (the version the base image already ships, held) and
+  `openmpi-bin` / `libopenmpi-dev` 4.1.6-7ubuntu2 (Open MPI 4.1.6, Ubuntu 24.04), in a layer after the AIPerf install. Compile command
+  (`modal_common.MPI_FLAGS`): `nvcc --enable-tile -std=c++20 -arch=sm_90 multigpu/a2a_mock.cu -o build/a2a_mock
+  -I/usr/lib/x86_64-linux-gnu/openmpi/include -lmpi -lnccl`; run: `mpirun --allow-run-as-root --oversubscribe -np 2 build/a2a_mock`.
+  Modal: `modal_jobs/modal_a2a_mock.py` uses `gpu="H200:2"` (two H200 in one container), the same image and `TIMEOUT`
 - The `week_04_05` benchmark `modal_jobs/modal_benchmark.py` also uses `modal_common.GPU` (H200): sm_90 binaries do not run on an A100
 - Our image (week_07 Stage 1) also pip installs `fastapi==0.146.0`, `uvicorn==0.54.0`, `uv`, and `aiperf==0.13.0` in the venv `/opt/aiperf` (same as the vLLM image)
 - vLLM and AIPerf (week_07 Stage 0, `modal_jobs/modal_vllm_aiperf.py`): vLLM has its own Modal image (base `nvidia/cuda:13.4.3-devel-ubuntu24.04`,
@@ -87,7 +94,8 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 - Directories (week_04_05 Stage 11): the files of a new module go into: reusable kernels and call sequences in `kernels/<module>.cuh`, the `extern "C"` wrapper in
   `modules/qwen3_<module>.cu`, the generator and the runner in `tests/` (`generate_<module>_test.py`, `run_<module>.py`; input construction shared by
   generators also goes in `tests/`), the Modal script in `modal_jobs/modal_<module>.py`; the schema and the SQLAlchemy models are in `schema/`,
-  the inference server in `server/`, the C++ tokenizer and the self-contained programs in `engine/`, benchmarks in `benchmark/`; compiled artifacts (`.so`, executables)
+  the inference server in `server/`, the C++ tokenizer and the self-contained programs in `engine/`, benchmarks in `benchmark/`,
+  multi-GPU programs (MPI + NCCL, final Stage 8) in `multigpu/`; compiled artifacts (`.so`, executables)
   and generated `.db` files all go in `build/` (ignored by `.gitignore`, not committed)
 - How to run: all commands use `final/` as the working directory; run `mkdir -p build` before running commands
   (`build/` is ignored by `.gitignore` and does not exist after a fresh checkout, so the generators cannot create `build/<module>_test.db`;
