@@ -14,7 +14,7 @@
 #include "linear.cuh"
 
 constexpr int MOE_TOPK_BR = 16;    // tokens per topk CTA
-constexpr int MOE_ROUTE_C = 128;   // assignments per step of the route kernel
+constexpr int MOE_ROUTE_C = 256;   // assignments per step of the route kernel
 constexpr int MOE_ROW_BD = 256;    // columns per gather / combine CTA
 constexpr int MOE_MAX_EXPERTS = 128;  // the router tile width (a power of two >= num_experts)
 
