@@ -840,3 +840,39 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step
   at batch 1 is 12.85 ms + 0.041 µs per context token: the constant part (linear / MLP kernels, about 12 ms at batch 1) now dominates the ITL;
   the 128K TTFT (29.4 s, 2.8x) is the prefill attention
+
+## Stage 8 output (Part 2: two-GPU all-to-all mock)
+- Branch `final-stage-8-a2a-mock` (from `final` at 0eec6ff), PR to `final`; status: PR opened. Developed in parallel with Stage 6; this
+  stage only adds `multigpu/a2a_mock.cu` and `modal_jobs/modal_a2a_mock.py`, the NCCL / Open MPI layer of the Modal image
+  (`modal_jobs/modal_common.py`) and CLAUDE.md lines. The stage table above is left to the next stage that edits it (avoids a merge
+  conflict with the parallel session)
+- The "Week 5 - HPC for AI: MPI with CUDA" notebook is not in the repository; its process model is used as specified: one MPI process
+  per GPU, NCCL unique id from rank 0 broadcast with `MPI_Bcast`, `ncclCommInitRank`
+- Order of the stages: the figure's (dispatch, experts, combine); the assignment text says "combine and then dispatch"
+- `multigpu/a2a_mock.cu` (145 lines): figure 1 exactly. Worker 0 holds "Today", "is", "hot" and experts 0, 1; worker 1 holds "I",
+  "feel", "happy" and experts 2, 3; hard-wired top-1 routing Today→3, is→3, hot→1, I→2, feel→0, happy→3, gate weights 0.5, 0.75,
+  0.25, 1.5, 2.0, 1.25; token g (0..5) is the fp32 vector 10 (g + 1) + j, j = 0..7. Permutation: stable order by expert (hence by
+  destination worker) as a host index list, rows gathered by `gather_kernel` (`ct::gather_scatter_view` load along dim 0, 8-row tile,
+  unused rows indexed out of bounds → zero); counts exchanged with a grouped `ncclSend` / `ncclRecv` per peer (self included); dispatch
+  all-to-all of the rows, their token ids and expert ids; mock experts `expert_kernel` e(x) = (expert + 1) x (CUDA Tile, in place);
+  combine all-to-all (the reverse counts); un-permutation and scale in `scatter_kernel` (`ct::gather_scatter_view` masked store to the
+  original rows, times the gate weight). Every worker checks all 8 values of its 3 outputs for exact equality with gate (e + 1) x
+  computed on the CPU (all values are exact in fp32); `MPI_Allreduce` of the mismatches → exit status 0 iff both workers match
+- Result (2026-11-29, Modal `gpu="H200:2"`, `modal run -m modal_jobs.modal_a2a_mock`, exit status 0):
+
+  ```
+  worker 0 routing       Today->e3 is->e3 hot->e1
+  worker 1 routing       I->e2 feel->e0 happy->e3
+  worker 0 permutation   hot Today is
+  worker 1 permutation   feel I happy
+  worker 0 dispatch      hot->e1 feel->e0
+  worker 1 dispatch      Today->e3 is->e3 I->e2 happy->e3
+  worker 0 combine       e(hot) e(Today) e(is)
+  worker 1 combine       e(feel) e(I) e(happy)
+  worker 0 scale         Today=20 is=60 hot=15 matches CPU
+  worker 1 scale         I=180 feel=100 happy=300 matches CPU
+  ```
+
+  Negative check (temporary edit, not committed: the CPU expectation of "is" with gate 1.75): worker 0 prints MISMATCH and the local
+  `modal run` exits with 1
+- Image regression: `modal run -m modal_jobs.modal_rmsnorm` on the image with the new layer passes 22 / 22 (max_abs_err 6.25e-02, as before)
