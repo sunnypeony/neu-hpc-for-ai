@@ -1,8 +1,8 @@
 """Generate Qwen3Attention test cases with a paged KV cache and store them in SQLite: the cases and the HF reference of
 generate_kv_attention_test.py (tests/kv_attention_inputs.py, same seed, so the same inputs and outputs) plus the
-PAGED_CASES (decode across a block boundary, prefills with left padding in the queries), with the cached K/V moved into a
-block pool. Per case a random block table (fixed seed): every row gets ceil(valid tokens / KV_BLOCK)
-physical blocks in a random order out of a pool with UNUSED_BLOCKS more blocks than needed; every pool slot that holds no
+PAGED_CASES (decode across a block boundary, prefills with left padding in the queries) and the DECODE_CASES (decodes at
+8193-10000 tokens over several KV splits), with the cached K/V moved into a block pool. Per case a random block table
+(fixed seed): every row gets ceil(valid tokens / KV_BLOCK) physical blocks in a random order out of a pool with UNUSED_BLOCKS more blocks than needed; every pool slot that holds no
 cached token (unused blocks, the rest of a row's last block) is filled with large random values, so reading a wrong slot
 shows. Only valid tokens are stored (logical slot s of a row = position id s).
 Stored inputs: hidden_states, position_ids, q_mask (the new tokens' attention_mask: 0 for the left padding of a prefill)
@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from schema import db
 from tests.attention_inputs import PAD_SCALE
-from tests.kv_attention_inputs import kv_modules, paged_cases
+from tests.kv_attention_inputs import decode_cases, kv_modules, paged_cases
 
 KV_BLOCK = 64  # kernels/attention.cuh KV_BLOCK
 UNUSED_BLOCKS = 5
@@ -30,13 +30,16 @@ torch.manual_seed(0)
 tables = torch.Generator().manual_seed(1)
 # The PAGED_CASES draw their block tables and pool fill from their own generator, so the shared cases stay as they were.
 paged_tables = torch.Generator().manual_seed(3)
+# The DECODE_CASES (long decodes for the split-KV kernels) likewise.
+decode_tables = torch.Generator().manual_seed(5)
 engine = db.connect(sys.argv[1])
 num_cases = 0
 
 with Session(engine) as session:
     modules = kv_modules()
     for args, config, attention, cases in modules:
-        cases = [(case, tables) for case in cases] + [(case, paged_tables) for case in paged_cases(args, config, attention)]
+        cases = ([(case, tables) for case in cases] + [(case, paged_tables) for case in paged_cases(args, config, attention)]
+                 + [(case, decode_tables) for case in decode_cases(args, config, attention)])
         module = db.Module(class_name="Qwen3Attention+paged", weights=save(attention.state_dict()))
         for name, value in args.items():
             module.args.append(db.ModuleArg(name=name, value=value))

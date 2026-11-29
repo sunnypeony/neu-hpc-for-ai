@@ -138,6 +138,7 @@ inline void launch_qwen3_model_kv(const void* input_ids, const void* positions, 
 // decode (q_len = 1, q_mask all 1). input_ids, positions, q_mask: (batch, q_len) int64; block_table: (batch, max_blocks)
 // int32; seq_lens: (batch,) int32, tokens stored per row after this step; k_pools, v_pools: host arrays of num_layers device
 // pointers, each (num_blocks, kv_heads, KV_BLOCK, head_dim). logits: (batch, vocab) of the last position of every row.
+// o_part, lse: the decode partials of launch_qwen3_attention_paged, shared by the layers.
 inline void launch_qwen3_model_paged(const void* input_ids, const void* positions, const void* q_mask, const void* block_table,
                                      const void* seq_lens, const void* embed_w,
                                      const void* const* input_norm_w, const void* const* post_norm_w,
@@ -147,6 +148,7 @@ inline void launch_qwen3_model_paged(const void* input_ids, const void* position
                                      const void* norm_w, const void* lm_head_w, void* const* k_pools, void* const* v_pools,
                                      void* hidden_a, void* hidden_b, void* normed, void* sublayer, void* h1,
                                      void* q, void* k, void* v, void* q_tmp, void* k_tmp, void* attn, void* mlp_h, void* logits,
+                                     void* o_part, void* lse,
                                      int batch, int q_len, int num_blocks, int max_blocks, int hidden, int inter, int q_heads,
                                      int kv_heads, int head_dim, int vocab, int num_layers, float eps, Rope rope, float scale) {
     launch_model_last_with(input_ids, embed_w, norm_w, lm_head_w, hidden_a, hidden_b, normed, sublayer, logits,
@@ -159,7 +161,7 @@ inline void launch_qwen3_model_paged(const void* input_ids, const void* position
                                          (const int*)seq_lens, (bf16*)k_pools[i], (bf16*)v_pools[i],
                                          (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                          (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
-                                         batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim,
+                                         (float*)o_part, (float*)lse, batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim,
                                          eps, rope, scale);
     });
 }

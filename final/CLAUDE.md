@@ -135,8 +135,8 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     pad-row policy in `runner.py`); `attention_inputs.cached_additive_mask`. KV layout per layer: K and V (batch, kv_heads, max_len, head_dim) bf16,
     K after k_norm and RoPE, allocated per batch with longest prompt + largest max_tokens slots; left-padded slots are masked
   - Paged KV cache (week_07 Stage 3): in `kernels/attention.cuh` `KV_BLOCK` (= `ATTN_BC` = 64), `paged_store_kernel`,
-    `paged_attention_kernel` (fused, online softmax, reads K/V through the block table and per-row `seq_lens`, causal by position id) and
-    `launch_qwen3_attention_paged`; `launch_decoder_layer_with` (decoder_layer.cuh) and `launch_model_last_with` (model.cuh) are the shared bodies
+    `paged_attention_kernel` (fused, online softmax, reads K/V through the block table and per-row `seq_lens`, causal by position id;
+    from final Stage 4 prefill only, see "Split-KV decode attention") and `launch_qwen3_attention_paged`; `launch_decoder_layer_with` (decoder_layer.cuh) and `launch_model_last_with` (model.cuh) are the shared bodies
     of the layer / last-position model call sequences, taking the attention / layer as a lambda (baseline, kv and paged keep their launch order);
     `launch_qwen3_decoder_layer_paged`, `launch_qwen3_model_paged`, `extern "C" qwen3_model_paged`; `model_lib.kv_pool()` / `forward_paged()`
     (with `step_buffers()`, `layer_weights()`, `head_weights()`, `model_scalars()`, `pointers()` shared with `forward_kv()`); `server.KVBlocks`
@@ -165,6 +165,20 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     files (every value HF's YaRN computation reads stored as a module argument); long-context tests `server/test_long_context.py`
     (about 40K vs HF sdpa), `server/test_needle.py` (131072, no HF reference), `modal_jobs/modal_long_context.py`, and the
     needle prompt generator `test_inputs.needle_prompt`
+  - Split-KV decode attention (final Stage 4): in `kernels/attention.cuh` `split_decode_kernel` (grid (splits, kv_heads,
+    batch); one CTA runs the fused online-softmax attention of a KV head's `groups` query heads, rows of a `DECODE_ROWS` = 16
+    row query tile, over a chunk of `chunk` KV blocks read through the block table, and writes the normalized partial
+    output and its log-sum-exp in fp32; a chunk past seq_len gives o 0 and lse -FLT_MAX), `merge_decode_kernel` (grid
+    (q_heads, batch); w_i = exp(lse_i - max lse), sum w_i o_i / sum w_i, rounded to bf16 once), `decode_splits` (the split
+    rule: the largest power of two with batch × kv_heads × splits ≤ the SM count and splits ≤ max_blocks, at least 1, at
+    most `DECODE_MAX_SPLITS` = 64; chunk = ceil(max_blocks / splits)) and `launch_paged_decode` (split + merge, also for
+    one split). `launch_qwen3_attention_paged` uses it for decode (q_len = 1) and `paged_attention_kernel` for prefill;
+    baseline and kv are unchanged. Scratch: `o_part` (batch, DECODE_MAX_SPLITS, q_heads, head_dim) and `lse` (batch,
+    DECODE_MAX_SPLITS, q_heads) fp32, allocated per decode step by `model_lib.decode_buffers` (called from
+    `forward_paged` next to `step_buffers`) and passed as two more pointers through `launch_qwen3_attention_paged`,
+    `launch_qwen3_decoder_layer_paged`, `launch_qwen3_model_paged`, `extern "C" qwen3_model_paged` (after `logits`) and
+    `qwen3_paged_attention` (after `out`); `tests/kv_attention_inputs.py` `DECODE_CASES` / `decode_cases()` (long decodes,
+    cache built with the module's own projections) in the paged module test
   - Benchmark (week_04_05 Stage 10): `benchmark/benchmark.py`, `modal_jobs/modal_benchmark.py` (its results stay in `week_07/benchmark/benchmark_results.md`)
   - Shared by generators (week_04_05 Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from week_04_05 Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from week_04_05 Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
