@@ -179,6 +179,26 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     `launch_qwen3_decoder_layer_paged`, `launch_qwen3_model_paged`, `extern "C" qwen3_model_paged` (after `logits`) and
     `qwen3_paged_attention` (after `out`); `tests/kv_attention_inputs.py` `DECODE_CASES` / `decode_cases()` (long decodes,
     cache built with the module's own projections) in the paged module test
+  - MoE (final Stage 6, Qwen3-30B-A3B): `kernels/moe.cuh` with the `Moe` parameters (host struct: per-layer flags, num_experts,
+    top_k, moe intermediate size, norm_topk, int32 / bf16 scratch) and `launch_qwen3_moe`, 7 launches per layer whatever the
+    number of experts: router `launch_linear` (bf16 logits) -> `moe_topk_kernel` (fp32 softmax, top_k by `max_element`,
+    renormalization, weights rounded to bf16, experts in ascending order) -> `moe_route_kernel` (one CTA, no atomics:
+    counts, segment offsets, permuted row of every (token, slot), the grouped tile table) -> `moe_gather_kernel` (permuted
+    copy of the inputs) -> `moe_gate_up_kernel` / `moe_down_kernel` (grouped GEMMs over the tile table, 32 x 16 x 64 or
+    128 x 128 x 64 by `with_moe_tiles`) -> `moe_combine_kernel` (bf16(y * w) summed in ascending expert order, each add
+    rounded to bf16: HF's eager `index_add_`). Expert weights in HF's stacked layout (`mlp.experts.gate_up_proj` (E, 2I, H),
+    gate rows first, `mlp.experts.down_proj` (E, H, I)), built from the checkpoint's per-expert tensors at load time by
+    `model_lib.stack_experts`. `launch_decoder_layer_with` takes `moe_layer` / `Moe` (trailing default arguments of every
+    decoder layer and model call sequence: dense callers unchanged); an MoE layer passes its router, gate_up and down
+    weights in the gate_w / up_w / down_w arrays. The `extern "C"` model entry points take 7 trailing arguments (flags host
+    array, num_experts, top_k, moe_inter, norm_topk, two scratch pointers; `model_lib.moe_args`, sizes from
+    `qwen3_moe_ws_i32` / `qwen3_moe_ws_bf16`), `qwen3_decoder_layer` the same with an `is_moe` flag. `model_lib.is_moe_layer`
+    (mlp_only_layers, decoder_sparse_step). The server runs either model, chosen by the checkpoint's config.json
+    (`num_experts`). Module test four files `tests/generate_moe_test.py`, `modules/qwen3_moe.cu`, `tests/run_moe.py`,
+    `modal_jobs/modal_moe.py` (class_name `Qwen3MoeSparseMoeBlock`); MoE classes `Qwen3MoeDecoderLayer` /
+    `Qwen3MoeForCausalLM` in the decoder layer and model tests; `tests/moe_inputs.py` (init, router near-tie rules).
+    HF references of MoE models use `experts_implementation="eager"` (`test_inputs.hf_model`). `server/test_server.py` mode
+    full runs in phases (`ours`, `hf_bf16`, `hf_fp32`, `compare`; `modal_server.py --phase`, results on the Volume)
   - Benchmark (week_04_05 Stage 10): `benchmark/benchmark.py`, `modal_jobs/modal_benchmark.py` (its results stay in `week_07/benchmark/benchmark_results.md`)
   - Shared by generators (week_04_05 Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from week_04_05 Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from week_04_05 Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute
