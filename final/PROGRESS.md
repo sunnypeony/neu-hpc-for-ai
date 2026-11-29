@@ -22,7 +22,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) | [#37](https://github.com/sunnypeony/neu-hpc-for-ai/pull/37) | Merged |
 | 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | [#38](https://github.com/sunnypeony/neu-hpc-for-ai/pull/38) | Merged |
 | 5 |  | Part 0 check on every workload (10x) |  | Done (covered by the Stage 3c and 4 measurements) |
-| 6 | final-stage-6-moe | Qwen3-30B-A3B on one GPU (Part 1): MoE module, model and server correctness |  | In progress |
+| 6 | final-stage-6-moe | Qwen3-30B-A3B on one GPU (Part 1): MoE module, model and server correctness | [#41](https://github.com/sunnypeony/neu-hpc-for-ai/pull/41) | PR opened |
 | 7 |  | AIPerf for Part 1 |  | Not started |
 | 8 |  | All-to-all mock (Part 2) |  | Not started |
 | 9 |  | DP + EP (Part 3) |  | Not started |
