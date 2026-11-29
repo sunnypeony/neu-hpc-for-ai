@@ -842,7 +842,7 @@ Status values: Not started / In progress / PR opened / Merged.
   the 128K TTFT (29.4 s, 2.8x) is the prefill attention
 
 ## Stage 11 output (Part 5: vLLM V1 process architecture, dense model, DP only)
-- Branch `final-stage-11-process-arch` from `final` at 0eec6ff, PR to `final`; status: PR opened. Stage 8 (PR #39) was not yet
+- Branch `final-stage-11-process-arch` from `final` at 0eec6ff, PR [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) to `final`; status: PR opened. Stage 8 (PR #39) was not yet
   merged into `final` when the branch was made; this stage uses none of its code. The stage table is left for the merge
 - Decision P5 (user, recorded in CLAUDE.md): with TP = 1 the model runs inside the engine core process (as vLLM with TP = 1); no
   separate GPU worker process
