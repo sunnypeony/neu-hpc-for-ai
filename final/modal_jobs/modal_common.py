@@ -36,6 +36,8 @@ image = (
     # The HTTP server (server/http_server.py), and AIPerf in its own venv (modal_jobs/aiperf_common.py).
     .pip_install("fastapi==0.146.0", "uvicorn==0.54.0", "uv")
     .run_commands(INSTALL_AIPERF)
+    # The data-parallel server (server/dp_*.py, final Stage 11): ZMQ between its processes, httpx in its load balancer.
+    .pip_install("pyzmq==27.1.0", "httpx==0.28.1")
     # Part 2 (multigpu/a2a_mock.cu): NCCL (the version the base image already ships, pinned) and Open MPI (Ubuntu 24.04).
     .apt_install(f"libnccl2={NCCL}", f"libnccl-dev={NCCL}", f"openmpi-bin={OPENMPI}", f"libopenmpi-dev={OPENMPI}")
     .env({"HF_HOME": HF_HOME})

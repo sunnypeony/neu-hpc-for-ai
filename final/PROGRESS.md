@@ -841,6 +841,65 @@ Status values: Not started / In progress / PR opened / Merged.
   at batch 1 is 12.85 ms + 0.041 µs per context token: the constant part (linear / MLP kernels, about 12 ms at batch 1) now dominates the ITL;
   the 128K TTFT (29.4 s, 2.8x) is the prefill attention
 
+## Stage 11 output (Part 5: vLLM V1 process architecture, dense model, DP only)
+- Branch `final-stage-11-process-arch` from `final` at 0eec6ff, PR [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) to `final`; status: PR opened. Stage 8 (PR #39) was not yet
+  merged into `final` when the branch was made; this stage uses none of its code. The stage table is left for the merge
+- Decision P5 (user, recorded in CLAUDE.md): with TP = 1 the model runs inside the engine core process (as vLLM with TP = 1); no
+  separate GPU worker process
+- Processes as built (`server/dp_launch.py`, 2K + 2 processes under the launcher; K = 1: 4, K = 2: 6):
+
+  ```
+  client ──HTTP──> [lb] dp_load_balancer (:8000, round-robin, responses passed through)
+                     ├──HTTP──> [api0] dp_api_server (:8001) ─┐  ZMQ PUSH→PULL, full mesh: requests (api, id, prompt ids, max_tokens, ignore_eos)
+                     └──HTTP──> [api1] dp_api_server (:8002) ─┼──────────> [engine0] dp_engine_core (GPU 0: Server + Scheduler, full mode)
+                                    ^         ^               └──────────> [engine1] dp_engine_core (GPU 1)
+                                    │         └─ ZMQ PUSH→PULL, full mesh: token events (id, token, finish_reason), one per token
+                                    └─ ZMQ PUB→SUB: list of loads <── [coordinator] dp_coordinator <── ZMQ PUSH→PULL: (engine, load)
+  ```
+
+  The API server reuses `http_server.create_app` (request / response handling, streaming, `TextStream`) unchanged, with its
+  engine queue replaced by `Engines.put` (tokenize, send to the lowest load: the coordinator's list + requests sent since);
+  the engine core reuses `Server` and `Scheduler` unchanged. No existing server file was modified
+- Round 1 → round 2 (one fix): in round 1 the engine core sent the token events of an iteration after the whole
+  `Scheduler.step()` (prefill + decode), so a new request's first token waited one decode step: TTFT at W2 c1 47.9 ms against
+  35.2 ms for the single-process server. Round 2 sends each token as soon as the Scheduler emits it: 33.9 ms. The tables below are round 2
+- Correctness, test H (`server/test_http.py`, Qwen3-4B, pool 256, `--max-batch-size 4`) against the load balancer, Modal H200, 2026-11-29:
+  K = 1: H PASS, 23 / 23 checks (6 accepted near ties); K = 2: H PASS, 23 / 23 (the same 6 near ties).
+  Requests per engine core at K = 2 (from their `[engine<e>] request` log lines): engine0 15, engine1 9; both engine cores
+  logged prefill and decode steps. (Round 1: K = 1 and K = 2 also H PASS, K = 2 split 17 / 7.) Also K = 2 on Qwen3-0.6B: H PASS (15 / 9)
+- Performance, AIPerf W2 (ISL 512, OSL 128, Qwen3-4B, `--max-batch-size 32 --num-kv-blocks 6400` per engine core, `--log-steps`),
+  every configuration exit 0, 0 errors. "Single" is the single-process server (`modal_server_aiperf --mode full`, same flags) run
+  the same day on the same image; Stage 4's numbers are in the Stage 4 output. TTFT / ITL in ms (averages), output tok/s:
+
+  | Concurrency | Single TTFT / ITL / tok/s | K = 1 TTFT / ITL / tok/s | K = 2 TTFT / ITL / tok/s | K = 2 / single tok/s |
+  |---|---|---|---|---|
+  | c1 | 35.2 / 12.86 / 76.6 | 33.9 / 11.93 / 82.5 | 35.9 / 12.07 / 81.4 | 1.06 |
+  | c4 | 87.9 / 13.09 / 292.0 | 83.2 / 12.35 / 309.3 | 50.1 / 12.26 / 316.6 | 1.08 |
+  | c8 | 164.5 / 13.98 / 527.0 | 157.0 / 13.02 / 564.6 | 83.5 / 12.70 / 600.3 | 1.14 |
+  | c16 | 324.9 / 16.43 / 848.0 | 260.2 / 15.11 / 937.3 | 162.6 / 13.34 / 1098.0 | 1.29 |
+  | c32 | 657.2 / 18.66 / 1350.6 | 494.4 / 16.84 / 1550.5 | 272.6 / 15.31 / 1800.6 | 1.33 |
+
+  Step logs (median decode step time, median batch; requests per engine core incl. warm-up):
+
+  | Concurrency | Single | K = 1 | K = 2 engine0 | K = 2 engine1 |
+  |---|---|---|---|---|
+  | c1 | 12.26 ms, 1 | 11.90 ms, 1 | 11.97 ms, 1 (36 requests) | idle (0) |
+  | c4 | 12.78 ms, 4 | 12.19 ms, 4 | 12.04 ms, 2 (20) | 11.97 ms, 2 (16) |
+  | c8 | 13.64 ms, 8 | 12.83 ms, 8 | 12.57 ms, 4 (23) | 12.39 ms, 4 (17) |
+  | c16 | 15.87 ms, 16 | 14.49 ms, 16 | 12.94 ms, 8 (40) | 13.09 ms, 8 (40) |
+  | c32 | 18.09 ms, 32 | 15.52 ms, 32 | 14.53 ms, 16 (77) | 14.68 ms, 16 (83) |
+
+  - K = 1 against the single-process server: no regression; TTFT equal or lower, ITL 0.7-1.8 ms lower, throughput 7-15 % higher.
+    In the single-process server the uvicorn event loop, tokenization and the per-token detokenization (`TextStream`) run in
+    the same Python process as the engine thread and contend for the GIL; the step log shows the engine's own step (inputs,
+    forward, logits to the host) slower there (18.09 against 15.52 ms at batch 32). Moving them to the API server process is
+    the reason vLLM V1 separates the two. The extra hops (load balancer, ZMQ) cost less than that
+  - K = 2: higher throughput from c4 up (1.33x at c32) and much lower TTFT at c ≥ 4 (prefills split over two GPUs). Not 2x at a
+    fixed concurrency: AIPerf keeps c requests in flight, so throughput ≈ c / request latency, and with c split over two engine
+    cores each decode step only gets shorter by the step's (small) batch dependence (14.5 ms at 16 against 15.5 ms at 32). The
+    capacity doubles (2 × 32 sequences), which needs a concurrency above 32 to show. At c1 the second engine core is idle: with one request in
+    flight both loads are 0 at every arrival and the tie goes to engine core 0
+- Results in `build/aiperf/ours-dp1-Qwen3-4B/W2/`, `ours-dp2-Qwen3-4B/W2/`, `ours-full-Qwen3-4B/W2/` (not committed)
 ## Stage 8 output (Part 2: two-GPU all-to-all mock)
 - Branch `final-stage-8-a2a-mock` (from `final` at 0eec6ff), PR [#39](https://github.com/sunnypeony/neu-hpc-for-ai/pull/39) to `final`; status: PR opened. Developed in parallel with Stage 6; this
   stage only adds `multigpu/a2a_mock.cu` and `modal_jobs/modal_a2a_mock.py`, the NCCL / Open MPI layer of the Modal image
