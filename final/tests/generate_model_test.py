@@ -8,11 +8,12 @@ import sys
 import torch
 from safetensors.torch import save
 from sqlalchemy.orm import Session
-from transformers import Qwen3Config, Qwen3ForCausalLM
+from transformers import Qwen3Config, Qwen3ForCausalLM, Qwen3MoeConfig, Qwen3MoeForCausalLM
 
 from schema import db
 from tests.attention_inputs import MASKS, padding_mask, position_ids_for
-from tests.layer_init import init_decoder_layer, projections
+from tests.layer_init import init_decoder_layer, init_moe_decoder_layer, projections
+from tests.moe_inputs import MOE_LAYER_ARGS, MOE_MASKS, draw_without_near_ties
 
 # Qwen3-0.6B sizes (from its config.json); the small decoder layer configuration (hidden_size != q heads * head_dim,
 # groups = 2, hidden_size and intermediate_size not multiples of the tiles).
@@ -75,6 +76,51 @@ with Session(engine) as session:
             num_cases += 1
 
         session.add(module)
+
+    # Qwen3MoeForCausalLM (final Stage 6, after the dense modules): the MoE decoder layer configuration with 3 layers,
+    # layer 1 in mlp_only_layers (a dense Qwen3MoeMLP of intermediate_size), lm_head not tied (as Qwen3-30B-A3B);
+    # HF experts_implementation "eager"; a case is drawn again while a valid token's router is a near tie in layer 0 or 2.
+    args = MOE_LAYER_ARGS | COMMON_MODULE_ARGS | {"tie_word_embeddings": False, "mlp_only_layers": [1],
+                                                  "decoder_sparse_step": 1}
+    config = Qwen3MoeConfig(**args, attn_implementation="eager", experts_implementation="eager")
+    model = Qwen3MoeForCausalLM(config)
+    model.model.embed_tokens.weight.data = torch.randn(args["vocab_size"], args["hidden_size"])
+    model.lm_head.weight.data = torch.randn(args["vocab_size"], args["hidden_size"])
+    model.model.norm.weight.data = torch.randn(args["hidden_size"])
+    for layer in model.model.layers:
+        if hasattr(layer.mlp, "gate_proj"):
+            for projection in projections(layer):
+                projection.reset_parameters()
+            init_decoder_layer(layer)
+        else:
+            init_moe_decoder_layer(layer)
+        layer.self_attn.v_proj.weight.data *= ATTN_SCALE
+        layer.self_attn.o_proj.weight.data *= ATTN_SCALE
+    model = model.to(torch.bfloat16)
+    module = db.Module(class_name="Qwen3MoeForCausalLM", weights=save(model.state_dict()))
+    for name, value in args.items():
+        # mlp_only_layers is stored as text (a module argument is a scalar); tests/run_model.py reads it back.
+        module.args.append(db.ModuleArg(name=name, value=",".join(map(str, value)) if isinstance(value, list) else value))
+    moe_blocks = [layer.mlp for layer in model.model.layers if not hasattr(layer.mlp, "gate_proj")]
+    draws = []
+    for seq_len, lengths in MOE_MASKS:
+        batch = len(lengths)
+        attention_mask = padding_mask(seq_len, lengths)
+        position_ids = position_ids_for(attention_mask)
+        case = {}
+
+        def draw():
+            case["input_ids"] = torch.randint(args["vocab_size"], (batch, seq_len))
+            with torch.no_grad():
+                return model(input_ids=case["input_ids"], attention_mask=attention_mask, position_ids=position_ids,
+                             use_cache=False).logits
+
+        logits, n = draw_without_near_ties(moe_blocks, args["num_experts_per_tok"], attention_mask != 0, draw)
+        draws.append(n)
+        inputs = {"input_ids": case["input_ids"], "position_ids": position_ids, "attention_mask": attention_mask}
+        module.cases.append(db.TestCase(inputs=save(inputs), outputs=save({"logits": logits})))
+        num_cases += 1
+    session.add(module)
     session.commit()
 
-print(f"wrote {len(MODULE_ARGS)} modules, {num_cases} cases to {sys.argv[1]}")
+print(f"wrote {len(MODULE_ARGS) + 1} modules, {num_cases} cases to {sys.argv[1]} (MoE draws per case {draws})")

@@ -1,6 +1,8 @@
 """Shared by test_server.py, test_generate.py and the long-context tests (test_long_context.py, test_needle.py): the batch of
 real prompts, max_new_tokens, the HF reference model and the long-context (needle) prompt."""
+import json
 import random
+from pathlib import Path
 
 from transformers import AutoModelForCausalLM
 
@@ -46,8 +48,13 @@ def test_prompts(tokenizer):
 
 def hf_model(directory, dtype, rope_scaling=None, attn_implementation="eager"):
     """HF Qwen3ForCausalLM (eager attention unless given), loaded on the CPU and moved to the GPU; rope_scaling (the
-    --rope-scaling dict) overrides the config's rope_parameters (YaRN)."""
+    --rope-scaling dict) overrides the config's rope_parameters (YaRN). Qwen3MoeForCausalLM (a config with num_experts,
+    final Stage 6): experts_implementation "eager" (HF's per-expert loop; its default is grouped_mm), loaded straight to
+    the GPU (the fp32 model, about 122 GB, would not fit in the container's memory)."""
     overrides = {"rope_parameters": dict(rope_scaling)} if rope_scaling else {}
+    if json.loads((Path(directory) / "config.json").read_text()).get("num_experts"):
+        return AutoModelForCausalLM.from_pretrained(directory, dtype=dtype, attn_implementation=attn_implementation,
+                                                    experts_implementation="eager", device_map="cuda", **overrides)
     model = AutoModelForCausalLM.from_pretrained(directory, dtype=dtype, attn_implementation=attn_implementation, **overrides)
     return model.cuda()
 

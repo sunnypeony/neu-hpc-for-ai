@@ -17,10 +17,17 @@ from tests.runner import run_tests
 # no further from fp32 than HF is. TOL = 2^-3 leaves about 2.7x margin; the wrong-implementation checks
 # (post_attention_layernorm with input_layernorm's weight, second residual adding x) give a smallest ratio of 10x TOL.
 TOL = 2.0 ** -3
+# Qwen3MoeDecoderLayer (final Stage 6): TOL_MOE, derivation in PROGRESS.md (Stage 6 output).
+TOL_MOE = 2.0 ** -3
 
 lib = ctypes.CDLL(sys.argv[2])
-lib.qwen3_decoder_layer.argtypes = [ctypes.c_void_p] * 25 + [ctypes.c_int] * 7 + [ctypes.c_float] * 3
+lib.qwen3_decoder_layer.argtypes = ([ctypes.c_void_p] * 25 + [ctypes.c_int] * 7 + [ctypes.c_float] * 3 + [ctypes.c_int] * 5
+                                    + [ctypes.c_void_p] * 2)
 lib.qwen3_decoder_layer.restype = ctypes.c_int
+lib.qwen3_moe_ws_i32.argtypes = [ctypes.c_int] * 3
+lib.qwen3_moe_ws_i32.restype = ctypes.c_longlong
+lib.qwen3_moe_ws_bf16.argtypes = [ctypes.c_int] * 5
+lib.qwen3_moe_ws_bf16.restype = ctypes.c_longlong
 
 
 def run_case(module_args, weights, inputs):
@@ -50,20 +57,35 @@ def run_case(module_args, weights, inputs):
     v = torch.empty_like(k)
     mlp_h = torch.empty(tokens, inter, dtype=torch.bfloat16, device="cuda")
     out = torch.empty_like(x)
+    # Qwen3MoeDecoderLayer: the router and stacked expert weights in the places of gate_proj, up_proj, down_proj.
+    moe = "num_experts" in module_args
+    if moe:
+        experts = module_args["num_experts"]
+        top_k = module_args["num_experts_per_tok"]
+        moe_inter = module_args["moe_intermediate_size"]
+        mlp_w = [w["mlp.gate.weight"], w["mlp.experts.gate_up_proj"], w["mlp.experts.down_proj"]]
+        ws_i32 = torch.empty(lib.qwen3_moe_ws_i32(tokens, experts, top_k), dtype=torch.int32, device="cuda")
+        ws_bf16 = torch.empty(lib.qwen3_moe_ws_bf16(tokens, experts, top_k, hidden, moe_inter), dtype=torch.bfloat16,
+                              device="cuda")
+        moe_args = [1, experts, top_k, moe_inter, int(module_args["norm_topk_prob"]), ws_i32.data_ptr(), ws_bf16.data_ptr()]
+    else:
+        mlp_w = [w["mlp.gate_proj.weight"], w["mlp.up_proj.weight"], w["mlp.down_proj.weight"]]
+        moe_args = [0, 0, 0, 0, 0, None, None]
     err = lib.qwen3_decoder_layer(x.data_ptr(), w["input_layernorm.weight"].data_ptr(),
                                   w["post_attention_layernorm.weight"].data_ptr(),
                                   w["self_attn.q_proj.weight"].data_ptr(), w["self_attn.k_proj.weight"].data_ptr(),
                                   w["self_attn.v_proj.weight"].data_ptr(), w["self_attn.o_proj.weight"].data_ptr(),
                                   w["self_attn.q_norm.weight"].data_ptr(), w["self_attn.k_norm.weight"].data_ptr(),
-                                  w["mlp.gate_proj.weight"].data_ptr(), w["mlp.up_proj.weight"].data_ptr(),
-                                  w["mlp.down_proj.weight"].data_ptr(),
+                                  *[t.data_ptr() for t in mlp_w],
                                   positions.data_ptr(), mask.data_ptr(),
                                   normed.data_ptr(), sublayer.data_ptr(), h1.data_ptr(),
                                   q.data_ptr(), k.data_ptr(), v.data_ptr(), q_tmp.data_ptr(), k_tmp.data_ptr(),
                                   attn.data_ptr(), mlp_h.data_ptr(), out.data_ptr(),
-                                  batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale)
+                                  batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, theta, scale, *moe_args)
     assert err == 0, f"CUDA error {err}"
     return {"0": out.cpu()}
 
 
-sys.exit(0 if run_tests(sys.argv[1], "Qwen3DecoderLayer", run_case, TOL) else 1)
+dense_ok = run_tests(sys.argv[1], "Qwen3DecoderLayer", run_case, TOL)
+moe_ok = run_tests(sys.argv[1], "Qwen3MoeDecoderLayer", run_case, TOL_MOE)
+sys.exit(0 if dense_ok and moe_ok else 1)

@@ -25,7 +25,8 @@ def run_tests(db_path, class_name, run_case, tol):
     Pad-row policy, when the case has a 2-d attention_mask (pad positions have mask 0):
     - attention classes: expected pad rows are taken as 0. Under left padding a pad query has no valid key, so HF's
       output there is meaningless; requiring 0 keeps NaN/Inf out of later modules, where 0 * NaN would still be NaN.
-    - Qwen3DecoderLayer, Qwen3ForCausalLM: pad rows are not compared (after the residual and the MLP they are no longer 0,
+    - Qwen3DecoderLayer, Qwen3ForCausalLM and their MoE versions Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM: pad rows
+      are not compared (after the residual and the MLP they are no longer 0,
       and HF's values there are meaningless), but the whole output, pad rows included, must be finite: in the next layer's
       attention a masked key has p = 0, and 0 * NaN in its v would still be NaN. A case that fails for a non-finite pad
       row is marked "non-finite in pad rows".
@@ -65,7 +66,8 @@ def run_tests(db_path, class_name, run_case, tol):
                         e = e.transpose(1, 2)[valid]
                 elif "attention_mask" in inputs and class_name != "Qwen3Attention+cache":
                     valid = inputs["attention_mask"] != 0
-                    if class_name in ("Qwen3DecoderLayer", "Qwen3ForCausalLM"):
+                    if class_name in ("Qwen3DecoderLayer", "Qwen3ForCausalLM", "Qwen3MoeDecoderLayer",
+                                      "Qwen3MoeForCausalLM"):
                         # A NaN or Inf in a valid row fails the comparison below and shows in max_abs_err.
                         if not a[~valid].isfinite().all():
                             ok = False
