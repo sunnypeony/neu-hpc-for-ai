@@ -842,7 +842,7 @@ Status values: Not started / In progress / PR opened / Merged.
   the 128K TTFT (29.4 s, 2.8x) is the prefill attention
 
 ## Stage 8 output (Part 2: two-GPU all-to-all mock)
-- Branch `final-stage-8-a2a-mock` (from `final` at 0eec6ff), PR to `final`; status: PR opened. Developed in parallel with Stage 6; this
+- Branch `final-stage-8-a2a-mock` (from `final` at 0eec6ff), PR [#39](https://github.com/sunnypeony/neu-hpc-for-ai/pull/39) to `final`; status: PR opened. Developed in parallel with Stage 6; this
   stage only adds `multigpu/a2a_mock.cu` and `modal_jobs/modal_a2a_mock.py`, the NCCL / Open MPI layer of the Modal image
   (`modal_jobs/modal_common.py`) and CLAUDE.md lines. The stage table above is left to the next stage that edits it (avoids a merge
   conflict with the parallel session)
