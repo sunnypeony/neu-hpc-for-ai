@@ -18,7 +18,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 1 | final-stage-1-attention | Attention kernel fix (C1, C2) | [#33](https://github.com/sunnypeony/neu-hpc-for-ai/pull/33) | Merged |
 | 2 | final-stage-2-yarn | YaRN and long-context correctness | [#34](https://github.com/sunnypeony/neu-hpc-for-ai/pull/34) | Merged |
 | 3 | final-stage-3-linear | Linear kernels (C4, C5) | [#35](https://github.com/sunnypeony/neu-hpc-for-ai/pull/35) | Merged |
-| 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | PR opened |
+| 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | Merged |
+| 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) |  | PR opened |
 | 4 |  | Split-KV decode attention (C7, C3) |  | Not started |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
 | 6 |  | MoE module |  | Not started |
@@ -571,6 +572,97 @@ Status values: Not started / In progress / PR opened / Merged.
   HGMMA), the BM 1-16 tiles none (SASS above), so the decode tiles for m < 32 compute without tensor cores. Not changed in this stage
   (tile values are fixed for Stage 3b); an open item
 
+## Stage 3c output
+- Benchmark first (2026-11-29, Modal H200, uncommitted harness, ALIGN16, CUDA events over 1000 launches after warm-up, 8 rotating
+  weight copies), µs, current tile → 32 x 16 x 64:
+
+  | m | linear (4096, 2560) | linear (1024, 2560) | linear (2560, 9728) | gate_up (inter 9728, hidden 2560) |
+  |---|---|---|---|---|
+  | 1 | 1 x 16: 76.25 → **23.43** (3.25x) | 39.61 → **10.89** (3.64x) | 273.14 → **64.34** (4.25x) | 1 x 16: 315.21 → **68.07** (4.63x) |
+  | 2 | 2 x 16: 52.49 → **22.34** (2.35x) | 28.10 → **10.87** (2.59x) | 180.28 → **63.05** (2.86x) | 2 x 16: 201.34 → **65.85** (3.06x) |
+  | 4 | 4 x 16: 58.86 → **23.84** (2.47x) | 30.95 → **10.87** (2.85x) | 200.62 → **63.24** (3.17x) | 16 x 16: 382.26 → **67.51** (5.66x) |
+  | 8 | 8 x 16: 86.59 → **20.41** (4.24x) | 48.33 → **10.87** (4.44x) | 311.70 → **59.78** (5.21x) | 16 x 16: 382.37 → **63.82** (5.99x) |
+  | 16 | 16 x 16: 131.87 → **20.21** (6.53x) | 67.14 → **10.86** (6.18x) | 478.88 → **59.65** (8.03x) | 16 x 16: 382.54 → **63.91** (5.99x) |
+  | 32 | 32 x 16: 20.17 → 20.16 (1.00x) | 10.87 → 10.88 | 59.65 → 59.66 | 32 x 16: 64.00 → 64.02 |
+
+  32 x 16 x 64 is faster or equal for every m <= 32 (max |difference| of the outputs: 0-4 in linear, 1 bf16 ulp (256 at ~3e4) in
+  gate_up), so step 2 applies
+- Change: on the ALIGN16 path `with_linear_tiles<true>` and `with_gate_up_tiles<true>` choose 32 x 16 x 64 for m <= 127 and 128 x 128 x 64
+  for m >= 128 (the tile choice now takes the path as a template parameter; `with_align16` is called first). The unaligned path keeps the
+  Stage 3 tiles (only the ALIGN16 path was in scope). Removed: the ALIGN16 instantiations with BM 1, 2, 4, 8, 16 of both kernels
+- Remaining instantiations (libqwen3_model.so = libqwen3_mlp.so), REG / STACK / SHARED, SASS:
+
+  | Instantiation | ALIGN16 = true | ALIGN16 = false (unaligned test sizes only) |
+  |---|---|---|
+  | `linear_kernel<32, 16, 64>` | 255 / 0 / 55560, UTMALDG, HMMA | 212 / 0 / 20480, LDG, HMMA |
+  | `linear_kernel<128, 128, 64>` | 255 / 0 / 197784, UTMALDG, HGMMA | 242 / 0 / 99328, LDG, HGMMA |
+  | `linear_kernel<1 / 2 / 4 / 8 / 16, 16, 64>` | — (removed) | 220 / 178 / 222 / 166 / 255, STACK 0, LDG, no tensor |
+  | `gate_up_silu_kernel<32, 16, 64>` | 255 / 0 / 55592, UTMALDG, HMMA | 244 / 0 / 18432, LDG, HMMA |
+  | `gate_up_silu_kernel<128, 128, 64>` | 255 / **512** / 181376, UTMALDG, HGMMA | 255 / **512** / 99368, LDG, HGMMA |
+  | `gate_up_silu_kernel<1 / 2 / 16, 16, 64>` | — (removed) | 218 / 178 / 222, STACK 0, LDG, no tensor |
+
+- Paths of the module tests: ALIGN16 32 x 16 for m <= 127 and 128 x 128 for m = 140 for MLP (64, 128) and (2560, 9728) and every
+  Qwen3-4B / 0.6B projection; Stage 3 tiles for MLP (40, 104), (136, 328), the hidden-200 configuration and the model test's lm_head
+  (vocab 1000). MLP test shapes unchanged (comment updated): they still reach every remaining instantiation
+- Correctness (Modal H200, 2026-11-29, databases regenerated): every module test passes with the max errors of Stage 3b (MLP 36 / 36
+  3.906e-3, RMSNorm 22 / 22, RoPE 8 / 8 and +yarn 6 / 6, `eager_attention_forward` 15 / 15, `Qwen3Attention` 10 / 10, `Qwen3DecoderLayer`
+  15 / 15, `Qwen3ForCausalLM` 10 / 10, +cache 14 / 14, +paged 26 / 26). D / E / L, all PASS; D unchanged; changes against Stage 3b:
+
+  | Model / mode | E (same / near ties, gaps) | L worst (Stage 3b) |
+  |---|---|---|
+  | 0.6B baseline / kv / paged / full | 3, 3, 3, 3 same; near ties 0-0.125 | 0.949 (0.949) / 0.949 (0.947) / 0.906 (0.913) / 1.233 (1.366) |
+  | 4B baseline / kv / paged / full | 4, 4, 3 same (paged prompt 1 near tie, gap 0), 5 same (gaps 0.125, 0.375) | 1.207 (1.207) / 1.207 (1.069) / 1.079 (1.031) / 1.495 (1.631) |
+  | 0.6B YaRN baseline / kv / paged / full | 1, 1, 2, 3 same; gaps 0-0.125 | 1.102 (1.102) / 1.102 (1.085) / 1.055 (1.066) / 1.168 (1.249) |
+  | 4B YaRN baseline / kv / paged / full | 4, 4, 4, 5 same (gaps 0.125, 0.25) | 1.521 (1.521) / 1.521 (1.192) / 1.218 (1.155) / 1.378 (1.233) |
+
+  The decode steps of kv / paged / full now give the same L worst values as in Stage 1 / 2 (kv = baseline again, 4B paged 1.079, full
+  1.495, YaRN 0.6B full 1.168, 4B paged 1.218, 4B full 1.378): the decode projections run the same 32-row HMMA tiles as the Stage 1 / 2
+  32 x 64 tiles. 40K: L worst step 16 1.645 (Stage 2: 1.645; Stage 3 / 3b: step 15 1.311), **E identical to HF** (no divergence); needle PASS
+- TOL derivation (CPU replay as in Stage 3: fp32 sums of 64-wide k chunks in order, one bf16 rounding per kernel; the replay does not
+  depend on the tile shape): `Qwen3MLP` replay vs HF 2.590e-2 (case 9, m 140, position 7083), HF vs fp32 2.499e-2 (same), replay vs fp32
+  9.186e-3 (case 33, m 10, position 18934): identical to Stage 3, TOL stays 2^-5. The one-off linear cases (not a module test) gave replay
+  vs HF 4.311e-3 (2560→4096, m 140, position 23556; Stage 3: 4.973e-3, m 99), HF vs fp32 and replay vs fp32 3.153e-3 (unchanged): the
+  replay is the same computation, so the change is in HF's CPU bf16 reference between the two runs
+- `sweep` (`--rope-scaling`; vLLM from Stage 0):
+
+  | Input | Our TTFT (ms) | Our ITL (ms) | TTFT ratio | ITL ratio | Stage 3b TTFT / ITL (ms) |
+  |---|---|---|---|---|---|
+  | 4096 | 249.7 | 15.700 | 2.6 | 4.4 | 256.1 / 41.473 |
+  | 8192 | 442.5 | 19.163 | 2.6 | 5.1 | 487.0 / 44.924 |
+  | 16384 | 1087.4 | 26.051 | 2.9 | 6.8 | 1130.2 / 51.760 |
+  | 32768 | 2852.3 | 39.916 | 2.8 | 9.5 | 2901.0 / 65.494 |
+
+  Prefill forwards 194.6 / 407.6 / 1024.5 / 2734.5 ms. Decode fit (56 steps, contexts 4097-32782): **12.14 ms + 0.839 µs per context
+  token** (Stage 3b: 37.88 ms + 0.838 µs): the constant part fell by 25.7 ms, the per-token part (decode attention, C7) is unchanged
+- Weekly 128K with YaRN (`long128k`, 1 warm-up + 3 measured, 250 s): 0 errors; TTFT **29587.7 ms** (p50 29600.8, max 29628.4), ITL
+  **121.024 ms** (p50 121.016, max 121.199); 2.8x / 15.2x of vLLM (Stage 3b: 29631.8 / 148.274 ms). 1020 decode steps average 120.8 ms,
+  of which the fit's per-token part is 110 ms: decode attention (C7, Stage 4) is now the dominant cost
+- AIPerf W1-W6 (as in Stage 3b; vLLM from Stage 3; every run exit 0):
+
+  | Workload | Configuration | Our TTFT (ms) | vLLM TTFT | TTFT ratio | Our ITL (ms) | vLLM ITL | ITL ratio | Output tok/s ours / vLLM (W6: req/s) | Stage 3b TTFT / ITL (ms) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 19.5 | 12.3 | 1.6 | 12.47 | 3.368 | 3.7 | 79.7 / 289.7 | 22.2 / 38.41 |
+  | W1 | isl512 | 33.0 | 15.2 | 2.2 | 12.83 | 3.408 | 3.8 | 76.9 / 284.2 | 36.0 / 38.65 |
+  | W1 | isl2048 | 94.6 | 37.5 | 2.5 | 14.15 | 3.468 | 4.1 | 67.6 / 266.8 | 98.9 / 39.96 |
+  | W2 | c1 | 34.2 | 15.2 | 2.2 | 13.00 | 3.382 | 3.8 | 75.8 / 286.6 | 36.7 / 39.14 |
+  | W2 | c4 | 88.3 | 34.1 | 2.6 | 13.45 | 3.488 | 3.9 | 284.6 / 1068.9 | 118.8 / 36.95 |
+  | W2 | c8 | 157.4 | 66.4 | 2.4 | 15.59 | 3.616 | 4.3 | 477.9 / 1938.5 | 170.7 / 47.53 |
+  | W2 | c16 | 334.1 | 100.2 | 3.3 | 19.87 | 3.946 | 5.0 | 714.5 / 3389.9 | 345.0 / 65.24 |
+  | W2 | c32 | 529.7 | 172.7 | 3.1 | 25.67 | 4.760 | 5.4 | 1078.8 / 5244.8 | 690.4 / 24.56 |
+  | W3 | isl2048-osl32 | 638.3 | 193.2 | 3.3 | 19.93 | 5.554 | 3.6 | 203.1 / 692.8 | 640.9 / 51.57 |
+  | W3 | isl128-osl512 | 70.0 | 69.7 | 1.0 | 15.32 | 3.560 | 4.3 | 518.4 / 2158.5 | 98.7 / 46.72 |
+  | W4 | osl256-std128 | 75.2 | 39.4 | 1.9 | 16.15 | 3.877 | 4.2 | 441.1 / 1790.7 | 105.7 / 47.55 |
+  | W5 | isl1024-osl256-c32 | 1180.8 | 301.0 | 3.9 | 28.90 | 5.415 | 5.3 | 957.3 / 4855.4 | 1339.9 / 29.06 |
+  | W6 | 0.5 req/s | 39.4 (p99 47.6) | 22.0 | 1.8 | 13.36 | 3.404 | 3.9 | 0.487 / 0.492 | 55.1 / 40.74 |
+  | W6 | 1.0 req/s | 38.3 (p99 51.3) | 22.2 | 1.7 | 13.96 | 3.446 | 4.1 | 0.962 / 0.981 | 57.2 / 44.65 |
+  | W6 | 1.5 req/s | 40.9 (p99 61.6) | 23.8 | 1.7 | 15.00 | 3.473 | 4.3 | 1.423 / 1.466 | 61.3 / 47.70 |
+  | W6 | 2.0 req/s | 42.0 (p99 63.6) | 24.4 | 1.7 | 15.71 | 3.515 | 4.5 | 1.873 / 1.947 | 65.4 / 53.40 |
+
+  Every W1-W6 configuration is within 10x of vLLM in TTFT (1.0-3.9x) and ITL (3.6-5.4x); W6 2.0 req/s is now sustained (1.873 achieved,
+  p99 TTFT 63.6 ms). The weekly 128K ITL (15.2x) is still above 10x
+- Decode step time by batch size (median over the W1-W6 step logs): 1: 12.7 ms, 2: 12.8, 4: 13.2, 8: 15.0, 16: 18.9, 24: 25.9, 32: 26.4
+  (Stage 3b: 38.6 / 27.3 / 36.4 / 46.6 / 64.4 / — / 26.9); the step time now grows with the batch
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -578,10 +670,11 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 3c: on the ALIGN16 path, 32 x 16 x 64 for every m <= 127 in both kernels (benchmark: faster or equal at every m <= 32); the BM 1-16 ALIGN16 instantiations removed; the unaligned path keeps the Stage 3 tiles
 - Stage 3b (user decision): variant C — masked loads with `assume_divisible(n, 16)` / `assume_divisible(k, 16)` under a template flag `ALIGN16`, chosen by `with_align16` when `n % 16 == 0 && k % 16 == 0`, Stage 3 kernel otherwise; no padding of m, no latency hints, tiles and W layout unchanged
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
-- Stage 3b: decode tiles with BM <= 16 (linear and gate_up_silu) emit no tensor instructions; a decode step of 32 sequences (23.6 ms) is faster than one of 1 (38.7 ms) or 16 (64.4 ms). Decision needed on the decode tiles for m < 32
+- Stage 3c: W1-W6 are within 10x of vLLM (TTFT 1.0-3.9x, ITL 3.6-5.4x); the weekly 128K ITL is 15.2x (decode attention, C7: about 110 of the 121 ms of a step at 131K context)

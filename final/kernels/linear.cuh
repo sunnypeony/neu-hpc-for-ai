@@ -5,8 +5,13 @@
 #include <type_traits>
 
 // Tile configurations (BM rows x BN output features x BK reduction step), all measured or compiled in Stage 0 Step 11 /
-// Stage 3 (benchmark/slowdown_analysis.md, PROGRESS.md), chosen by the row count m. Every linear_kernel instantiation
-// has STACK 0 (cuobjdump -res-usage):
+// Stage 3 (benchmark/slowdown_analysis.md, PROGRESS.md), chosen by the row count m and the ALIGN16 path (with_align16
+// below). Every linear_kernel instantiation has STACK 0 (cuobjdump -res-usage).
+// ALIGN16 (n, k multiples of 16; every Qwen3 shape), Stage 3c:
+// - m <= 127: 32 x 16 x 64; the tiles with BM <= 16 emit no tensor instructions and were 2.3-8.0x slower than 32 x 16 x 64
+//   at m = 1-16 (PROGRESS.md, Stage 3c output)
+// - m >= 128: 128 x 128 x 64 (E5)
+// Otherwise (unaligned module test sizes), the Stage 3 tiles:
 // - m = 1: 1 x 16 x 64 (E4: 4x the blocks of the 64-wide tile)
 // - 2 <= m <= 16: BM = the smallest power of two >= m, 16 x 64
 // - 17 <= m <= 127: 32 x 16 x 64 (several row tiles)
@@ -21,9 +26,15 @@ struct LinearTiles {
 };
 
 // Calls launch(LinearTiles<BM, BN, BK>{}) with the linear_kernel configuration for m rows (see above).
-template <typename Launch>
+template <bool ALIGN16, typename Launch>
 inline void with_linear_tiles(int m, Launch&& launch) {
-    if (m <= 1) {
+    if constexpr (ALIGN16) {
+        if (m < LINEAR_LARGE_M) {
+            launch(LinearTiles<32, 16, LINEAR_BK>{});
+        } else {
+            launch(LinearTiles<128, 128, LINEAR_BK>{});
+        }
+    } else if (m <= 1) {
         launch(LinearTiles<1, 16, LINEAR_BK>{});
     } else if (m <= 2) {
         launch(LinearTiles<2, 16, LINEAR_BK>{});
@@ -80,11 +91,12 @@ __tile_global__ void linear_kernel(const bf16* __restrict__ x, const bf16* __res
 }
 
 inline void launch_linear(const bf16* x, const bf16* w, bf16* y, int m, int n, int k) {
-    with_linear_tiles(m, [&](auto tiles) {
-        with_align16(n, k, [&](auto align16) {
+    with_align16(n, k, [&](auto align16) {
+        constexpr bool A = decltype(align16)::value;
+        with_linear_tiles<A>(m, [&](auto tiles) {
             using T = decltype(tiles);
             dim3 grid((m + T::BM - 1) / T::BM, (n + T::BN - 1) / T::BN);
-            linear_kernel<T::BM, T::BN, T::BK, decltype(align16)::value><<<grid, 1>>>(x, w, y, m, n, k);
+            linear_kernel<T::BM, T::BN, T::BK, A><<<grid, 1>>>(x, w, y, m, n, k);
         });
     });
 }

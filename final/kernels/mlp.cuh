@@ -41,13 +41,20 @@ __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16*
     h_view.store_masked(ct::element_cast<bf16>(silu * up), bm, bn);
 }
 
-// gate_up_silu_kernel configurations for m rows (the two accumulators spill at 4 x 16 and 8 x 16, so 3 <= m <= 16 uses
-// 16 x 16): m = 1: 1 x 16 x 64; m = 2: 2 x 16 x 64; 3 <= m <= 16: 16 x 16 x 64; 17 <= m <= 127: 32 x 16 x 64; m >= 128:
+// gate_up_silu_kernel configurations for m rows. ALIGN16 (Stage 3c): m <= 127: 32 x 16 x 64 (2.3-6.0x faster than the
+// BM <= 16 tiles at m = 1-16, which emit no tensor instructions), m >= 128: 128 x 128 x 64. Otherwise the Stage 3 tiles
+// (the two accumulators spill at 4 x 16 and 8 x 16, so 3 <= m <= 16 uses 16 x 16): m = 1: 1 x 16 x 64; m = 2: 2 x 16 x 64; 3 <= m <= 16: 16 x 16 x 64; 17 <= m <= 127: 32 x 16 x 64; m >= 128:
 // 128 x 128 x 64. STACK 0 except 128 x 128 x 64 (512 bytes per thread; known limitation, kept because E5 measured it
 // 2.26x faster than the 32 x 64 x 64 tile on P4K).
-template <typename Launch>
+template <bool ALIGN16, typename Launch>
 inline void with_gate_up_tiles(int m, Launch&& launch) {
-    if (m <= 1) {
+    if constexpr (ALIGN16) {
+        if (m < LINEAR_LARGE_M) {
+            launch(LinearTiles<32, 16, LINEAR_BK>{});
+        } else {
+            launch(LinearTiles<128, 128, LINEAR_BK>{});
+        }
+    } else if (m <= 1) {
         launch(LinearTiles<1, 16, LINEAR_BK>{});
     } else if (m <= 2) {
         launch(LinearTiles<2, 16, LINEAR_BK>{});
@@ -63,12 +70,12 @@ inline void with_gate_up_tiles(int m, Launch&& launch) {
 // h is a caller-allocated (m, inter) bf16 scratch buffer.
 inline void launch_qwen3_mlp(const bf16* x, const bf16* gate_w, const bf16* up_w, const bf16* down_w, bf16* h, bf16* out,
                              int m, int hidden, int inter) {
-    with_gate_up_tiles(m, [&](auto tiles) {
-        with_align16(inter, hidden, [&](auto align16) {
+    with_align16(inter, hidden, [&](auto align16) {
+        constexpr bool A = decltype(align16)::value;
+        with_gate_up_tiles<A>(m, [&](auto tiles) {
             using T = decltype(tiles);
             dim3 grid((m + T::BM - 1) / T::BM, (inter + T::BN - 1) / T::BN);
-            gate_up_silu_kernel<T::BM, T::BN, T::BK, decltype(align16)::value><<<grid, 1>>>(x, gate_w, up_w, h, m, inter,
-                                                                                          hidden);
+            gate_up_silu_kernel<T::BM, T::BN, T::BK, A><<<grid, 1>>>(x, gate_w, up_w, h, m, inter, hidden);
         });
     });
     launch_linear(h, down_w, out, m, hidden, inter);
