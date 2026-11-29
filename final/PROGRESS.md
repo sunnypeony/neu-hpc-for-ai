@@ -899,6 +899,27 @@ Status values: Not started / In progress / PR opened / Merged.
     47.5 s; one CUDA caching-allocator OOM warning for a 10.2 GB request during the prefill, retried successfully)
 - Step 6, smoke: AIPerf W1 isl512 on our server (Qwen3-30B-A3B, `full --max-batch-size 32 --num-kv-blocks 2000`): 32
   requests, 0 errors, TTFT 143.3 ms (p50 143.4), ITL 19.837 ms (p50 19.818), 48.0 output tokens/s. No vLLM run (Stage 7)
+- Dense regression of the split `server/test_server.py` (Modal H200, after the MoE changes): Qwen3-4B `full` (phase all, one
+  container) D 0.444, E 4 same + requests 4, 5, 6 near ties (0.125, 0.125, 0.375), L worst request 1 step 0 1.495; Qwen3-0.6B
+  baseline / kv / paged D 0.877, E 3 same + prompt 1 near tie (0.125), L worst step 26 0.949 / step 26 0.949 / step 16 0.881:
+  every number as in Stage 4
+- Time per kernel (nsys, one step of Qwen3-30B-A3B at batch 1, plain RoPE, after warm-up; `cuda_gpu_kern_sum`):
+
+  | Kernel (48 MoE layers) | prefill 512 tokens (ms, share of the MoE kernels) | decode at context 512 (ms, share) |
+  |---|---|---|
+  | `moe_down_kernel<32, 16, 64>` | 43.650 (34.8 %) | 2.081 (19.9 %) |
+  | `moe_route_kernel` | **40.683 (32.5 %)** | **5.668 (54.1 %)** |
+  | `moe_gate_up_kernel<32, 16, 64>` | 37.142 (29.6 %) | 1.861 (17.8 %) |
+  | `moe_combine_kernel` | 2.267 (1.8 %) | 0.311 (3.0 %) |
+  | `moe_gather_kernel` | 0.998 (0.8 %) | 0.057 (0.5 %) |
+  | `moe_topk_kernel` | 0.556 (0.4 %) | 0.506 (4.8 %) |
+  | MoE kernels / whole step | 125.3 of 139.2 ms (90.0 %) | 10.5 of 17.2 ms (60.9 %) |
+
+  The route kernel (one CTA, STACK 2016) takes a third of the MoE time in the prefill (0.85 ms per layer for 4096
+  assignments) and more than half in decode (118 µs per layer for 8 assignments: its fixed cost). Both steps use the
+  32 x 16 x 64 grouped tiles (4096 assignments < 128 x 128 experts), so the 128 x 128 `moe_gate_up_kernel` (STACK 512) is
+  not in these steps; it runs from 16384 assignments per step (prefills of 2048+ tokens). Reported, not optimized in this
+  stage
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
@@ -917,7 +938,8 @@ Status values: Not started / In progress / PR opened / Merged.
 
 ## Open items
 - Stage 6: L of Qwen3-30B-A3B fails at one step (ratio 3.97) where router ties change the chosen experts; a rule for
-  MoE models is needed (human decision). `moe_route_kernel` STACK 2016 (smaller steps hang nvcc)
+  MoE models is needed (human decision). `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
+  time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
 - Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step
