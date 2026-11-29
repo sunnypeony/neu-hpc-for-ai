@@ -34,6 +34,8 @@ image = (
     # The HTTP server (server/http_server.py), and AIPerf in its own venv (modal_jobs/aiperf_common.py).
     .pip_install("fastapi==0.146.0", "uvicorn==0.54.0", "uv")
     .run_commands(INSTALL_AIPERF)
+    # The data-parallel server (server/dp_*.py, final Stage 11): ZMQ between its processes, httpx in its load balancer.
+    .pip_install("pyzmq==27.1.0", "httpx==0.28.1")
     .env({"HF_HOME": HF_HOME})
     .workdir(WORKDIR)
     .add_local_dir(Path(__file__).parent.parent, WORKDIR, ignore=["**/__pycache__", "**/*.so", "build", "docs", ".venv", "__debug__", ".DS_Store"])

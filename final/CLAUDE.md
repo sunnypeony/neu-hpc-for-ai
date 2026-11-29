@@ -119,6 +119,8 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     loading, encode, decode, shared by `engine/qwen3_generate.cu` and `engine/qwen3_tokenize.cpp`), `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`,
     `engine/test_generate.py`, `modal_jobs/modal_generate.py`; `server/test_inputs.py` (test prompts, block-boundary prompts, `MAX_NEW_TOKENS`, HF reference model) is shared by `server/test_server.py`
     and `engine/test_generate.py`; `modal_jobs/modal_common.py` additionally has `compile_program()`
+  - Data-parallel server (final Stage 11): `server/dp_launch.py`, `server/dp_load_balancer.py`, `server/dp_api_server.py`,
+    `server/dp_coordinator.py`, `server/dp_engine_core.py`, `server/dp_ipc.py`, `modal_jobs/modal_dp_server.py` (see "Data-parallel server")
   - HTTP server (week_07 Stage 1): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
     `server/test_http.py` (test H), `modal_jobs/modal_http.py`; `Server.generate_ids` (`server/server.py`) is the generation loop of the baseline mode,
     shared by `server.generate` (tests D / E), the benchmark and the HTTP server: per-row `max_new_tokens` and `ignore_eos` and an `on_step` callback,
@@ -270,6 +272,31 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   Every token is pushed to its request as soon as its step is done
 - AIPerf talks to it (and to vLLM) through the completions endpoint with streaming (`modal_jobs/modal_server_aiperf.py`)
 
+## Data-parallel server (Part 5, final Stage 11)
+- The vLLM V1 process architecture of `docs/assignment/` figure 2 on one node, TP = 1, DP = K (K = 1..8; expert parallelism
+  for Qwen3-30B-A3B is added by Stage 9), 2K + 2 processes started and supervised by the launcher `server/dp_launch.py`:
+  - HTTP load balancer `server/dp_load_balancer.py` on `--port`: `/v1/completions` round-robin over the K API servers,
+    responses (streamed or not) passed through unchanged (httpx); `/health` 200 when every API server answers 200
+  - K API servers `server/dp_api_server.py` on `--port + 1 .. --port + K`: `http_server.create_app` (the same request /
+    response handling, `TextStream` detokenization) with its engine queue replaced by ZMQ; each request is tokenized and sent
+    to the engine core with the lowest load (the coordinator's latest list plus the requests sent since); the port opens once
+    every engine core has loaded its model
+  - one DP coordinator `server/dp_coordinator.py`: the engine cores report their load (waiting + running requests) when it
+    changes; it publishes the list to the API servers at every report and every second. No MoE wave synchronization yet (Stage 9)
+  - K engine cores `server/dp_engine_core.py`, engine core e on GPU e (`CUDA_VISIBLE_DEVICES=e` set by the launcher): `server.Server`
+    and the full mode's `server.Scheduler`; every token goes back to its API server as soon as it is emitted
+  - ZMQ (`server/dp_ipc.py`, ipc sockets in a temporary directory, Python objects): API servers → engine cores PUSH / PULL full
+    mesh, engine cores → API servers PUSH / PULL full mesh, engine cores → coordinator PUSH / PULL, coordinator → API servers PUB / SUB
+- P5 (decided in final Stage 11): with TP = 1 the model runs inside the engine core process, as in vLLM with TP = 1; there is no
+  separate GPU worker process
+- Start (from `final/`): `python -m server.dp_launch build/libqwen3_model.so Qwen/Qwen3-4B --dp 2 --port 8000 --max-batch-size 32
+  --num-kv-blocks 6400 [--log-steps] [--rope-scaling '<json>']`; it prints `ready` when the load balancer's `/health` answers
+  200, stops every process on SIGTERM / SIGINT or when one exits, and prefixes every process's output with its name
+  (`[lb]`, `[api<a>]`, `[coordinator]`, `[engine<e>]`; with `--log-steps` an engine core also logs every request it receives)
+- Modal: `modal_jobs/modal_dp_server.py --k K` (`gpu="H200:K"` through `with_options`), test H (`--test`) or an AIPerf workload
+  (`aiperf_common`) against the load balancer's port; results in `build/aiperf/ours-dp<K>-<model>/<workload>/`
+- Packages (pinned in the image and `requirements.txt`): `pyzmq==27.1.0`, `httpx==0.28.1`
+
 ## Code style
 - Short, plain, readable; one assignment per line; no extra defensive checks
 - This is a controlled pipeline on data we generate ourselves; trust the data format and do not add redundant validation
@@ -306,7 +333,6 @@ choose a side.
 - P1: whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations.
 - P2: whether "without using PyTorch" forbids importing torch in the server at run time (test generation
   and HF references use PyTorch either way).
-- P5: whether Part 5's GPU worker is a separate process from the engine core when TP = 1.
 - P6: whether profiling scripts (nsys / ncu) are an allowed exception to "no extra infrastructure".
 - P7: the submission format of the final project (deadline, what to submit besides the `final/` link
   and commit hash).
