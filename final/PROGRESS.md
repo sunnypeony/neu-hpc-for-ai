@@ -20,7 +20,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 3 | final-stage-3-linear | Linear kernels (C4, C5) | [#35](https://github.com/sunnypeony/neu-hpc-for-ai/pull/35) | Merged |
 | 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | Merged |
 | 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) | [#37](https://github.com/sunnypeony/neu-hpc-for-ai/pull/37) | Merged |
-| 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | PR_LINK | PR opened |
+| 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | [#38](https://github.com/sunnypeony/neu-hpc-for-ai/pull/38) | PR opened |
 | 5 |  | Part 0 check on every workload (10x) |  | Not started |
 | 6 |  | MoE module |  | Not started |
 | 7 |  | MoE model and server (single H200) |  | Not started |
