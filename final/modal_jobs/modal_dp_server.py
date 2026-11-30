@@ -7,6 +7,8 @@ Run from final/:
     modal run -m modal_jobs.modal_dp_server --k 2 --model Qwen/Qwen3-4B --test                  # test H; exit status is the result
     modal run -m modal_jobs.modal_dp_server --k 2 --model Qwen/Qwen3-4B --workload-name W2 --max-batch-size 32 \\
         --num-kv-blocks 6400 [--only c32] [--requests 64]    # AIPerf; results in build/aiperf/ours-dp<K>-<model>/<workload>/
+    modal run -m modal_jobs.modal_dp_server --k 2 --model Qwen/Qwen3-30B-A3B --workload-name W1,W2,W6 --rates 1,2,2.5,3 \
+        --max-batch-size 32 --num-kv-blocks 1088     # several workloads in one server start (configuration names must differ)
 """
 import os
 import re
@@ -51,9 +53,12 @@ def run(k, model, test, max_batch_size, num_kv_blocks, configs):
 
 @app.local_entrypoint()
 def main(k: int = 1, model: str = "Qwen/Qwen3-0.6B", test: bool = False, workload_name: str = "smoke",
-         max_batch_size: int = 4, num_kv_blocks: int = 256, only: str = "", requests: int = 0, repeat: int = 1):
-    configs = [] if test else workload(workload_name, "", only, requests, repeat)
-    results = run.with_options(gpu=f"H200:{k}").remote(k, model, test, max_batch_size, num_kv_blocks, configs)
+         max_batch_size: int = 4, num_kv_blocks: int = 256, only: str = "", requests: int = 0, repeat: int = 1, rates: str = ""):
+    names = workload_name.split(",")
+    configs = {} if test else {name: workload(name, rates, only, requests, repeat) for name in names}
+    results = run.with_options(gpu=f"H200:{k}").remote(k, model, test, max_batch_size, num_kv_blocks, sum(configs.values(), []))
     if test:
         raise SystemExit(results)
-    raise SystemExit(save(results, f"ours-dp{k}-{model.split('/')[-1]}/{workload_name}"))
+    statuses = [save({c["name"]: results[c["name"]] for c in configs[name]}, f"ours-dp{k}-{model.split('/')[-1]}/{name}")
+                for name in names if configs[name]]
+    raise SystemExit(max(statuses))
