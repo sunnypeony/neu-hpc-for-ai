@@ -58,11 +58,16 @@ PROGRAM_FLAGS = [f"-I{TOKENIZERS_CPP}/include", f"-I{NLOHMANN_JSON}", f"-L{TOKEN
 MPI_FLAGS = ["-I/usr/lib/x86_64-linux-gnu/openmpi/include", "-lmpi", "-lnccl"]
 
 
+# The libraries with the expert-parallel MoE layer (kernels/moe_ep.cuh, final Stage 9) link NCCL.
+NCCL_MODULES = {"model", "moe_ep"}
+
+
 def compile_module(module):
     """Compile modules/qwen3_<module>.cu inside the Modal container; returns the path of the shared library."""
     lib = f"{BUILD}/libqwen3_{module}.so"
     Path(BUILD).mkdir(exist_ok=True)
-    subprocess.run(NVCC + [INCLUDE_KERNELS, f"modules/qwen3_{module}.cu", "-o", lib], cwd=WORKDIR, check=True)
+    nccl = ["-lnccl"] if module in NCCL_MODULES else []
+    subprocess.run(NVCC + [INCLUDE_KERNELS, f"modules/qwen3_{module}.cu", "-o", lib] + nccl, cwd=WORKDIR, check=True)
     return lib
 
 

@@ -32,7 +32,8 @@ inline void launch_add(const bf16* a, const bf16* b, bf16* y, int n) {
 // The layer around an attention call sequence: attention(normed, sublayer) reads the input_layernorm output and writes the
 // attention output; the rest is the same for every KV layout. tokens = rows of x (batch * seq_len or batch * q_len).
 // moe_layer (Qwen3MoeDecoderLayer, final Stage 6): the MLP is the sparse MoE block (moe.cuh launch_qwen3_moe) with
-// gate_w = the router weight, up_w = the experts' gate_up and down_w = the experts' down; otherwise Qwen3MLP.
+// gate_w = the router weight, up_w = the experts' gate_up and down_w = the experts' down; otherwise Qwen3MLP. With
+// moe.ep_layer (expert parallelism, final Stage 9) the MoE layer is that call (moe_ep.cuh) instead.
 template <class Attention>
 inline void launch_decoder_layer_with(const bf16* x, const bf16* input_norm_w, const bf16* post_norm_w,
                                       const bf16* gate_w, const bf16* up_w, const bf16* down_w,
@@ -43,7 +44,9 @@ inline void launch_decoder_layer_with(const bf16* x, const bf16* input_norm_w, c
     attention(normed, sublayer);
     launch_add(x, sublayer, h1, tokens * hidden);
     launch_rmsnorm(h1, post_norm_w, normed, tokens, hidden, eps);
-    if (moe_layer) {
+    if (moe_layer && moe.ep_layer) {
+        moe.ep_layer(normed, gate_w, up_w, down_w, sublayer, tokens, hidden, moe);
+    } else if (moe_layer) {
         launch_qwen3_moe(normed, gate_w, up_w, down_w, sublayer, tokens, hidden, moe);
     } else {
         launch_qwen3_mlp(normed, gate_w, up_w, down_w, mlp_h, sublayer, tokens, hidden, inter);
