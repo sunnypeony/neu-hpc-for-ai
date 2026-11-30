@@ -18,6 +18,7 @@ AIPerf against vLLM on the same GPU:
 - Part 4: end-to-end latency within 3x of vLLM for any workload (the professor's latest instruction, final Stage 17): the
   metric is AIPerf's request latency (avg and p99), ours / vLLM, for both Qwen/Qwen3-4B and Qwen/Qwen3-30B-A3B, single
   GPU and at K = 2 (vLLM DP 2 + EP on two H200). Pending decision P1 is decided accordingly.
+  Final status (Stage 19): not met; the final ratios and their measured causes are in README section 5, "Part 4".
 - Part 5: vLLM V1 multi-process architecture for one node with K GPUs, TP = 1, DP = EP = K: K API servers,
   K engine cores, a DP coordinator, and an HTTP load balancer across the API servers
   (`docs/assignment/` figure 2).
