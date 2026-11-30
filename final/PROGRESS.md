@@ -1570,7 +1570,7 @@ Status values: Not started / In progress / PR opened / Merged.
   **18 / 18** (same errors); `Qwen3DecoderLayer` 15 / 15 and `Qwen3MoeDecoderLayer` **4 / 4**; `Qwen3ForCausalLM` 10 / 10 and
   `Qwen3MoeForCausalLM` **4 / 4**; Qwen3-30B-A3B `full` phases ours + compare (HF references from the Volume): **D PASS**
   (ours / HF bf16 1.456, as Stage 6 / 9), **E PASS** 7 / 7, **L PASS** (5 steps over 2, all accepted by the router rule: the same
-  steps as Stage 6); test H at K = 2 **PASS** (24 / 24 checks, 11 / 13 requests per engine core)
+  steps as Stage 6); test H at K = 2 **PASS** (23 / 23 checks, 11 / 13 requests per engine core; corrected in Stage 18: the count first given, 24, included the final summary line)
 - Step 4, Qwen3-30B-A3B W1-W6 with request latency (Modal H200, 2026-11-30; one H200: `modal_server_aiperf --mode full
   --max-batch-size 32 --num-kv-blocks 1088`, as Stage 7; K = 2: `modal_dp_server --k 2`, same flags, as Stage 10; W6 at 1, 2,
   2.5, 3 req/s; vLLM from Stage 7a / 7 / 10). Every configuration exit 0, 0 errors. "Before" is the Stage 7 / Stage 10 run
@@ -1630,3 +1630,78 @@ Status values: Not started / In progress / PR opened / Merged.
     3x (one GPU W2 c8 2.38 against vLLM's tail run; K = 2 W6 rate 1, 2.72). The remaining gap is the decode step (14.2 ms at
     batch 1 against vLLM's 3.7 ms ITL; session A's decode tiles) and, for W6, the whole-prefill stalls (no chunked prefill)
 - Qwen3-4B was not rerun (no change to its code path in this stage)
+
+## Stage 18 output (expert-parallel exchange without a host synchronization per layer)
+- Branch `final-stage-18-ep-nosync` from `final` at cd49df0 (Stage 17 merged), PR to `final`. The stage table is left for the
+  merge. Session A's expert GEMM tiles (`moe_gate_up_kernel`, `moe_down_kernel`, `with_moe_tiles`) are not changed (only
+  called). Stage 17's test H count is corrected above (23 checks, not 24)
+- Step 1, `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`): the two `cudaMemcpy` of the counts to the host and the four copies of
+  the host-built tile table per MoE layer (Stage 9) are gone; the only host copies left in the forward are the per-iteration
+  all-reduce of the wave loop. Design:
+  - every transfer is sized from cap = `ep_rows` / K = (the largest token count of the forward over the ranks, already in
+    the wave's all-reduce) x top_k rows per peer, the same on every rank; the counts exchange is unchanged (sizes known);
+  - `ep_offsets_kernel` (one CTA) computes each peer's first row in the expert-ordered rows from the counts, `ep_pack_kernel`
+    packs the rows for peer p into slot p of a padded send buffer; every rank sends cap rows to and receives cap rows from
+    every peer (slot source x cap; only the first received-count rows of a slot are valid);
+  - `ep_tiles_kernel` (one CTA, a 256-wide segment tile, the route scan's owner search) builds the tile table of the
+    received (source, local expert) segments on the device; the grouped kernels run on an upper-bound grid whose CTAs past
+    the tile count exit (their existing `g < num_tiles` check);
+  - the results return in the same slots and `ep_pack_kernel<false>` unpacks them into the permuted order before the
+    unchanged combine. Buffers: `moe_ep_bf16` gains the padded slot buffer (rows x hidden), `moe_ep_i32` a tile table for
+    ceil(rows / 32) + 2E tiles and the peer offsets
+  - Exchanged bytes per MoE layer at K = 2 (hidden 2048, bf16; one slot = cap x 4 KiB; counts 64 ints = 256 B per peer):
+
+    | Per-rank tokens | cap (rows) | Slot per peer, each direction | Rows to the other GPU, dispatch + combine | Stage 17 with uniform routing (about cap / 2 rows each way) |
+    |---|---|---|---|---|
+    | decode 1 | 8 | 32 KiB | 64 KiB | about 32 KiB |
+    | decode 32 | 256 | 1 MiB | 2 MiB | about 1 MiB |
+    | prefill 512 | 4096 | 16 MiB | 32 MiB | about 16 MiB |
+    | prefill 4096 | 32768 | 128 MiB | 256 MiB | about 128 MiB |
+
+    The padding sends K x the expected rows (2x at K = 2) to the other GPU; the slot to itself is a local copy by NCCL
+- Grid bound, two rounds: round A used ceil(K x cap / BM) + K x local tiles: 129 tiles at decode batch 1 (6192 `gate_up` and
+  16512 `down` CTAs per layer, nearly all exiting at once) and a **slower** batch-1 decode step (19.41 ms per rank against
+  Stage 17's 16.60). Round B uses `moe_max_tiles(K x cap, K x local)` = ceil(rows / BM) + min(segments, rows) (an empty
+  segment has no tile): 17 tiles at batch 1. Values are unchanged by the grid (round A's measurement is not repeated here;
+  its W1-W5 ratios were 3.8-4.8x)
+- Step 2, correctness (Modal H200, round B code where noted): EP module test **K = 2 18 / 18 with every case's max abs error
+  identical to Stage 17** (rounds A and B), **K = 3 18 / 18** (43 / 43 / 42 experts; round A); test H at K = 2 **PASS** 23 / 23
+  (11 / 13 requests per engine core; round A); K = 1 unchanged: Qwen3-30B-A3B `full` ours + compare **D PASS** 1.456, **E PASS**
+  7 / 7, **L PASS** (5 over, 5 accepted), identical to Stages 6 / 9 / 17 (round A; K = 1 does not use the EP layer)
+- Step 3, K = 2 measurements (round B; `modal_dp_server --k 2 --max-batch-size 32 --num-kv-blocks 1088`, W6 at 1, 2, 2.5,
+  3 req/s; all 16 configurations exit 0, 0 errors; 504 / 508 requests per engine core). Request latency against vLLM DP 2 + EP
+  on two H200 and against Stage 17; **cells above 3x bold and marked ⚠**:
+
+  | Workload | Config | Stage 18 latency avg / p99 (ms) | Stage 17 | vLLM 2 x H200 | Ratio avg | Ratio p99 | Stage 17 ratio avg | Stage 18 TTFT / ITL | Stage 17 TTFT / ITL | Errors |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 2454 / 2602 | 2585 / 2840 | 671 / 683 | **3.66** ⚠ | **3.81** ⚠ | 3.85 | 51.1 / 18.92 | 51.6 / 19.95 | 0 |
+  | W1 | isl512 | 2453 / 2565 | 2626 / 2768 | 674 / 692 | **3.64** ⚠ | **3.70** ⚠ | 3.90 | 60.2 / 18.85 | 79.1 / 20.06 | 0 |
+  | W1 | isl2048 | 2619 / 3090 | 2756 / 3092 | 749 / 756 | **3.50** ⚠ | **4.09** ⚠ | 3.68 | 146.0 / 19.48 | 183.8 / 20.26 | 0 |
+  | W2 | c1 | 2422 / 2548 | 2674 / 2971 | 673 / 684 | **3.60** ⚠ | **3.73** ⚠ | 3.97 | 59.1 / 18.61 | 82.7 / 20.41 | 0 |
+  | W2 | c4 | 3246 / 3583 | 3456 / 3538 | 884 / 962 | **3.67** ⚠ | **3.73** ⚠ | 3.91 | 139.6 / 24.46 | 200.7 / 25.64 | 0 |
+  | W2 | c8 | 4042 / 4148 | 4055 / 4132 | 958 / 1003 | **4.22** ⚠ | **4.13** ⚠ | 4.23 | 193.2 / 30.31 | 224.9 / 30.16 | 0 |
+  | W2 | c16 | 5118 / 5159 | 4660 / 4794 | 1131 / 1156 | **4.52** ⚠ | **4.46** ⚠ | 4.12 | 321.2 / 37.77 | 300.3 / 34.33 | 0 |
+  | W2 | c32 | 6188 / 6290 | 5757 / 5986 | 1328 / 1390 | **4.66** ⚠ | **4.52** ⚠ | 4.34 | 515.9 / 44.67 | 475.7 / 41.60 | 0 |
+  | W3 | isl2048-osl32 | 1555 / 1623 | 1528 / 1597 | 454 / 508 | **3.43** ⚠ | **3.19** ⚠ | 3.37 | 596.1 / 30.98 | 596.4 / 30.08 | 0 |
+  | W3 | isl128-osl512 | 15261 / 15386 | 15595 / 15740 | 3473 / 3539 | **4.39** ⚠ | **4.35** ⚠ | 4.49 | 115.0 / 29.64 | 148.0 / 30.23 | 0 |
+  | W4 | osl256-std128 | 7817 / 14301 | 7649 / 14005 | 2123 / 3973 | **3.68** ⚠ | **3.60** ⚠ | 3.60 | 116.7 / 31.63 | 127.9 / 30.94 | 0 |
+  | W5 | isl1024-osl256-c32 | 12474 / 12745 | 11744 / 12019 | 2819 / 3019 | **4.43** ⚠ | **4.22** ⚠ | 4.17 | 888.6 / 45.44 | 890.4 / 42.57 | 0 |
+  | W6 | rate1 | 3568 / 4832 | 3738 / 4936 | 841 / 1816 | **4.24** ⚠ | 2.66 | 4.44 | 82.6 / 27.45 | 96.8 / 28.68 | 0 |
+  | W6 | rate2 | 4476 / 5656 | 4669 / 5934 | 993 / 1701 | **4.51** ⚠ | **3.33** ⚠ | 4.70 | 88.3 / 34.56 | 105.5 / 35.94 | 0 |
+  | W6 | rate2.5 | 4969 / 6165 | 5246 / 6366 | 1063 / 1902 | **4.68** ⚠ | **3.24** ⚠ | 4.94 | 91.4 / 38.41 | 116.3 / 40.40 | 0 |
+  | W6 | rate3 | 5291 / 6426 | 5590 / 7082 | 1173 / 2246 | **4.51** ⚠ | 2.86 | 4.76 | 92.9 / 40.94 | 124.2 / 43.04 | 0 |
+
+  - Decode step per rank (step log median, ms, by batch): Stage 18 1: **15.33**, 2: 20.25, 4: 25.58, 8: 32.50, 16: 39.51;
+    Stage 17 1: 16.60, 2: 21.49, 4: 25.86, 8: 30.39, 16: 37.55 (one GPU after Stage 17: 14.17 at batch 1). Empty forwards of
+    idle ranks: decode 14.48 ms (Stage 17 15.76), prefill 49.64 ms (69.13)
+  - Reading: removing the per-layer host synchronization saves 1.3 ms per decode step at batch 1 (16.60 to 15.33 ms; 1.16 ms
+    above one GPU remain: the exchanges and the four small kernels per layer) and helps up to batch 4, and prefill TTFT
+    (W2 c4 200.7 to 139.6 ms, W3 isl128-osl512 148.0 to 115.0 ms); at batch 8-16 per rank the step is ~2 ms **slower** than
+    Stage 17: the padded slots double the rows sent to the other GPU and the grid bound grows with the padded rows. Request
+    latency: better on W1, W2 c1-c4, W3, W6 (e.g. W2 c1 3.97x to 3.60x, W6 3 req/s 4.76x to 4.51x), worse on W2 c16 / c32,
+    W4, W5 (W2 c32 4.34x to 4.66x)
+  - **Part 4 at K = 2 is not met**: request latency 3.4-4.7x of vLLM on W1-W5 and 4.2-4.7x on W6 (p99 below 3x only on W6 1
+    and 3 req/s). The decode step itself (15.3 ms at batch 1 against vLLM's 5 ms ITL on two GPUs) remains the main gap
+  - Possible next step (not done): choose per forward between this path and Stage 17's synchronized path by the host-known
+    bound (e.g. padded for small cap, exact sizes above), so that large batches do not pay for the padding
+- Results in `build/aiperf/ours-dp2-Qwen3-30B-A3B/` (round B), `...-stage18a/` (round A), `...-stage17/` (not committed)
