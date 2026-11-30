@@ -30,7 +30,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 10 |  | Multi-GPU measurements (Part 3, Part 5) |  | In progress (session B) |
 | 11 | final-stage-11-process-arch | vLLM process architecture (Part 5), dense DP | [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) | Merged |
 | 12 |  | Part 4 optimization (3x) |  | Not started (Part 4 not met; README section 7) |
-| 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | PR_LINK | PR opened |
+| 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | [#45](https://github.com/sunnypeony/neu-hpc-for-ai/pull/45) | PR opened |
 
 ## Pending decisions (open at Stage 13) and what was done in their absence
 - P1 (whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations): Part 4 was not attempted; the
