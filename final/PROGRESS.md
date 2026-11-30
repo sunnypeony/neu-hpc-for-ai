@@ -36,7 +36,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 16 | final-stage-16-decode-gemm | Decode matrix-multiplication tiles, fused q / k / v (Part 4) | [#51](https://github.com/sunnypeony/neu-hpc-for-ai/pull/51) | Merged |
 | 17 | final-stage-17-route | Part 4 gap table; parallel MoE route kernels | [#49](https://github.com/sunnypeony/neu-hpc-for-ai/pull/49) | Merged |
 | 18 | final-stage-18-ep-nosync | No-sync expert-parallel exchange (experiment) | [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) | PR opened (not in `final` at Stage 19) |
-| 19 | final-stage-19-final-numbers | Final Part 4 measurement and documentation | | In progress |
+| 19 | final-stage-19-final-numbers | Final Part 4 measurement and documentation | [#52](https://github.com/sunnypeony/neu-hpc-for-ai/pull/52) | PR opened (K = 2 pending) |
 
 ## Pending decisions (open at Stage 13) and what was done in their absence
 - P1 (whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations): Part 4 was not attempted; the
@@ -1147,7 +1147,7 @@ Status values: Not started / In progress / PR opened / Merged.
   `ours-full-yarn-Qwen3-4B/sweep/` (not committed)
 
 ## Stage 19 output (final Part 4 measurement and documentation)
-- Branch `final-stage-19-final-numbers` from `final` at f664d83 (Stages 16 #51 and 17 #49 merged); PR to `final`. Measurement
+- Branch `final-stage-19-final-numbers` from `final` at f664d83 (Stages 16 #51 and 17 #49 merged); PR [#52](https://github.com/sunnypeony/neu-hpc-for-ai/pull/52) to `final`. Measurement
   and documentation only: no kernel or server change
 - Step 1, Qwen3-30B-A3B on one H200, W1-W6 (Modal H200, 2026-11-30; `modal_server_aiperf --mode full --log-steps
   --max-batch-size 32 --num-kv-blocks 1088`, W6 at 1, 2, 2.5, 3 req/s). vLLM: Stage 16's same-day runs (2026-11-30, in this
