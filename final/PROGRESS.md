@@ -1258,7 +1258,7 @@ Status values: Not started / In progress / PR opened / Merged.
 - Results in `build/aiperf/ours-full-Qwen3-30B-A3B/W1..W6/` and `build/aiperf/vllm-Qwen3-30B-A3B/W6/` (not committed)
 
 ## Stage 10 output (Part 3 / Part 5 measurements: our K-GPU Qwen3-30B-A3B server vs vLLM)
-- Branch `final-stage-10-multigpu-aiperf` from `final` at bcd70e3 (Stages 7 and 9 merged), PR to `final`. Measurement only: no
+- Branch `final-stage-10-multigpu-aiperf` from `final` at bcd70e3 (Stages 7 and 9 merged), PR [#46](https://github.com/sunnypeony/neu-hpc-for-ai/pull/46) to `final`; status: PR opened. Measurement only: no
   change to `kernels/`, `modules/`, `tests/`, `server/`; changes in `modal_jobs/` (below). The stage table is left for the merge
 - Step 1, Stage 9's AIPerf "ProducerReaped" exit: **not CPU starvation**
   - CPU: the Modal container's cgroup quota is 18 CPUs at `gpu="H200:2"` (`cpu.cfs_quota_us` 1800000, `os.cpu_count()` 18;
