@@ -1017,6 +1017,27 @@ Status values: Not started / In progress / PR opened / Merged.
   optional `server_metrics_manager` (the server metrics scraper) missed heartbeats and was reaped; the request metrics are
   complete (32 / 32) but AIPerf marks the export DEGRADED. Not investigated (for Stage 10)
 
+## Stage 15 output (expert parallelism for any K from 1 to 8)
+- Branch `final-stage-15-any-k` from `final` at fad378a (Stage 13 merged); PR to `final`. The stage table is left for the merge
+- Change: the experts of rank r are the contiguous range [ep_first_expert(r), ep_first_expert(r + 1)),
+  `ep_first_expert(E, K, r) = r * (E / K) + min(r, E % K)`: the first E % K ranks hold one expert more (128 at K = 3: 43, 43,
+  42; K = 5: 26 x 3, 25 x 2; K = 6: 22 x 2, 21 x 4; K = 7: 19 x 4, 18 x 3). For K dividing 128 the ranges are Stage 9's
+  [r * 128 / K, (r + 1) * 128 / K). The same function in `kernels/moe_ep.cuh` (dispatch: a peer gets the counts and rows of
+  its own range of the route step's expert order; receive: K x local counts) and `server/model_lib.py` (`Ep.experts`, the
+  weight slicing; `tests/run_moe_ep.py` slices the same way). The received-counts buffer is 2 E ints (K x ceil(E / K) <=
+  2 E). No kernel change; no change to K = 1 (no EP) or the dense paths
+- Tests (Modal H200, 2026-11-30):
+  - EP module test at **K = 3** (`modal_moe_ep --k 3`, `gpu="H200:3"`): **18 / 18**, max abs errors per case equal to the
+    K = 2 run and to the single-GPU test (overall 2.56e+2, the padded case); splits include ranks with no tokens ([1, 0, 0],
+    [43, 21, 0], [80, 40, 0]) and uneven expert ranges also in the small configurations (16 experts: 6 / 5 / 5; 8: 3 / 3 / 2)
+  - EP module test at **K = 2** again: **18 / 18**, the same splits and errors as Stage 9
+  - Qwen3-30B-A3B through the load balancer at **K = 3**: **test H PASS** (24 requests, 9 / 8 / 7 per engine core; NCCL ranks
+    0-2)
+  - AIPerf W2 c32 at K = 3 (`modal_dp_server --k 3 --workload-name W2 --only c32 --max-batch-size 32 --num-kv-blocks 1088`):
+    exit 0, 128 requests, 0 errors, TTFT 920.4 ms (p50 979.3), ITL 44.56 ms (p50 44.04), 621.5 output tok/s, 50 / 55 / 55
+    requests per engine core. Stage 10 at c32: K = 2 568.1, K = 4 678.5 tok/s
+- Docs: README (the K deviation removed; the uneven split stated), CLAUDE.md (the expert ranges)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -1024,6 +1045,8 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 15: expert parallelism for any K from 1 to 8 with contiguous expert ranges whose sizes differ by at most one (the
+  first 128 mod K ranks hold one more); K dividing 128 unchanged
 - Stage 6 (user decisions): L of MoE models accepts a step over the limit when, at its position or an earlier position of
   the same request, a layer has a router near tie in our logits and our experts there differ from HF fp32's (KV-cache
   dependence); for MoE models L is a sanity check, the MoE module test the strict check (CLAUDE.md)

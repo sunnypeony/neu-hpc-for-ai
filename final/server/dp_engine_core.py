@@ -6,7 +6,8 @@ soon as the Scheduler emits it, as a (request id, token, finish_reason) event (a
 prefill, before the decode step of the same iteration); it reports its load (waiting + running sequences) to
 the coordinator whenever it changes (load 0 once the model is loaded: the ready signal).
 An MoE model (Qwen3-30B-A3B) over K > 1 GPUs (final Stage 9): the engine cores are the data- and expert-parallel ranks.
-Engine core e holds every non-expert weight and experts [e * E / K, (e + 1) * E / K); the MoE layers exchange tokens
+Engine core e holds every non-expert weight and the experts [model_lib.ep_first_expert(e), ep_first_expert(e + 1)) (contiguous
+ranges whose sizes differ by at most one; K = 1 to 8, final Stage 15); the MoE layers exchange tokens
 with NCCL (kernels/moe_ep.cuh), so the ranks run the same forwards in lock step, in waves started by the coordinator
 (server/dp_coordinator.py --waves). Every iteration of a wave is the same sequence on every rank:
   1. take the requests that arrived; admission (Scheduler.admit);

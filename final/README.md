@@ -18,7 +18,7 @@ assignment text and its two figures.
 | 0 | Qwen3-4B within 10x of vLLM in TTFT and ITL on every workload | 1-4 (5: check) | met (W1-W6 and 128K, section 5) |
 | 1 | Qwen3-30B-A3B: the sparse MoE block, model and server on one H200; AIPerf vs vLLM | 6, 7 (7a: vLLM) | correct (section 4); ratios in section 5 |
 | 2 | Two-GPU mock of the MoE all-to-all (figure 1): routing, permutation, dispatch, mock experts, combine, un-permutation, scale | 8 | done, exact check on 2 H200 |
-| 3 | DP + EP of Qwen3-30B-A3B over K H200 (K = 1, 2, 4, 8): experts split over the engine cores, tokens exchanged with NCCL | 9, 10 (measurements) | correct at K = 1, 2, 4; measured at K = 1, 2, 4, 8 (section 5) |
+| 3 | DP + EP of Qwen3-30B-A3B over K H200 (any K from 1 to 8): experts split over the engine cores, tokens exchanged with NCCL | 9, 10 (measurements), 15 (any K) | correct at K = 1, 2, 3, 4; measured at K = 1, 2, 3, 4, 8 (section 5) |
 | 4 | TTFT and ITL within 3x of vLLM for any workload | (12) | **not met** (section 7) |
 | 5 | vLLM V1 process architecture on one node (figure 2): load balancer, K API servers, DP coordinator, K engine cores | 11 (DP), 9 (EP waves), 10 | done |
 
@@ -125,8 +125,9 @@ client ──HTTP──> [lb] dp_load_balancer (:8000, round-robin over the API 
 balancer). Each API server reuses the HTTP app (`server/http_server.create_app`, tokenization, streaming,
 detokenization) and sends a request to the least loaded engine core (ties round-robin). Each engine core runs the model
 and the continuous-batching scheduler on its GPU; with TP = 1 there is no separate GPU worker process (decision P5).
-For Qwen3-30B-A3B with K > 1 the engine cores are the DP + EP ranks: each holds all non-expert weights and experts
-[r · 128 / K, (r + 1) · 128 / K); every MoE layer exchanges tokens with NCCL, so the ranks run their forwards in lock step,
+For Qwen3-30B-A3B with K > 1 the engine cores are the DP + EP ranks: each holds all non-expert weights and a contiguous
+range of the 128 experts (the ranges differ in size by at most one: 43, 43, 42 at K = 3; [r · 128 / K, (r + 1) · 128 / K)
+when K divides 128); every MoE layer exchanges tokens with NCCL, so the ranks run their forwards in lock step,
 in waves started by the coordinator (an NCCL all-reduce of "has work" at every iteration; a rank without tokens runs an
 empty forward that only does the exchanges). Dense models keep independent engine cores.
 
@@ -250,6 +251,9 @@ single-GPU reference at high concurrency:
 | c64: tok/s, TTFT / ITL (ms) | 737.8, 3063.0 / 63.14 | 869.0, 1772.5 / 60.10 | 1.18 |
 | c128: tok/s, TTFT / ITL (ms) | 969.3, 5161.3 / 91.96 | 1271.3, 2435.2 / 81.79 | 1.31 |
 
+**K = 3** (Stage 15, uneven expert split 43 / 43 / 42; W2 c32, cap 32): 621.5 tok/s, TTFT 920.4 ms, ITL 44.56 ms, 0 errors
+(at c32: K = 1 524.7, K = 2 568.1, K = 4 678.5, K = 8 752.4 tok/s; vLLM 2 GPU 3070.2).
+
 **Scaling at c128** (output tok/s): K = 1 (cap 128) 969, K = 2 (cap 128) 1271, K = 4 1147, K = 8 1522; vLLM 5808 on one H200
 and 7769 on two (1.34x). K = 4 and K = 8 ran with the 32 cap, which does not bind at c128 (32 and 16 sequences per rank).
 The scaling is flat because every rank pays the expert exchanges of the whole group, with a host synchronization per MoE
@@ -278,9 +282,12 @@ Stage 7a W1-W5 runs were made with the collectors enabled.
   differs only in the MLP, so the same call sequences take the MoE block as a trailing argument (dense paths unchanged
   bit for bit), and the server chooses the model from the checkpoint's `config.json` (`num_experts`). One code path to test
   and to optimize.
-- **K in {1, 2, 4, 8}** (the assignment says any K from one to eight): rank r holds the contiguous slice [r · 128 / K,
-  (r + 1) · 128 / K) of the 128 experts (vLLM's linear placement), which needs K to divide 128; K = 3, 5, 6, 7 would need
-  uneven slices and are not supported.
+- **Any K from 1 to 8, with an uneven expert split** (Stage 15): rank r holds a contiguous range of the 128 experts; the
+  first 128 mod K ranks hold one expert more (K = 3: 43, 43, 42; K = 5: 26, 26, 26, 25, 25; K = 6: 22, 22, 21, 21, 21, 21;
+  K = 7: 19, 19, 19, 19, 18, 18, 18). The same ranges serve the weight slicing, the dispatch destinations and the combine.
+  For K dividing 128 the ranges are vLLM's linear placement [r · 128 / K, (r + 1) · 128 / K), unchanged from Stage 9. A
+  rank with one expert more is expected to receive about 2 % more rows at K = 3 if the router used the experts uniformly
+  (not measured).
 - **Split-KV decode attention** (pending decision P3, decided in Stage 1): one CTA per (split, KV head, row), partial
   outputs merged by log-sum-exp in a separate kernel. Without it decode attention had 32 CTAs on 132 SMs and made the 128K
   ITL 15.2x of vLLM; with it 2.3x. Attention itself stays fused (QK^T, softmax, PV in one kernel).
