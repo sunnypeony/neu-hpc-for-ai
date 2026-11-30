@@ -1338,12 +1338,14 @@ Status values: Not started / In progress / PR opened / Merged.
     W2 c1): every decode step adds the expert exchanges (counts, dispatch, combine per MoE layer: the batch-1 step is 22.1 ms
     against 19.4 ms), and both ranks run every step in lock step. TTFT is lower from c4 on (0.59-0.76x on W2 c4-c32, W3, W5:
     prefills of different requests run on different ranks). At c16-c32 ITL is equal and throughput 1.07-1.10x; at c64 and c128
-    K = 2 doubles K = 1 (915 against 458 tok/s), because K = 1 is capped at 32 running sequences and queues the rest (TTFT 9.0 s
-    and 24.3 s). W6: the arrivals' prefills are split over two ranks (rate 3: TTFT 194 against 694 ms, ITL 56.0 against 72.3 ms)
+    K = 2 doubles K = 1 (915 against 458 tok/s) **with the cap of 32 sequences per engine core**: K = 1 queues everything
+    above 32 (TTFT 9.0 s and 24.3 s). **Corrected by the addendum below: with `--max-batch-size 128` the gain is only 1.18x
+    (c64) and 1.31x (c128); most of the doubling was the cap, not the second GPU.** W6: the arrivals' prefills are split over two ranks (rate 3: TTFT 194 against 694 ms, ITL 56.0 against 72.3 ms)
   - **K = 1 against Stage 7's single process**: close on W1-W5, ITL 0.89-1.03x of Stage 7's (e.g. W2 c32 TTFT 1718 against
     1953 ms, ITL 47.8 against 49.8 ms, 525 against 495 tok/s); W6 at 3 req/s TTFT 694 against 532 ms (p50 322 against 267),
     ITL 72.3 against 69.8 ms
-  - **Scaling** (c128): 454 / 914 / 1147 / 1522 tok/s at K = 1 / 2 / 4 / 8 (2.0x, 2.5x, 3.3x of K = 1). From K = 2 on, more
+  - **Scaling** (c128, cap 32 per engine core): 454 / 914 / 1147 / 1522 tok/s at K = 1 / 2 / 4 / 8 (2.0x, 2.5x, 3.3x of K = 1;
+    these ratios include K = 1's cap: with cap 128, K = 1 reaches 969 tok/s at c128, see the addendum). From K = 2 on, more
     ranks mostly lower the batch per rank (c128 is 64 / 32 / 16 sequences per rank) while every rank pays the exchanges of the
     whole group: the batch-1 step is 2-5 ms above K = 1 (19.4 / 22.1 / 21.5 / 24.2 ms) and the slowest rank sets every step. vLLM: 5808
     on one GPU, 7769 on two (1.34x); our K = 8 reaches 0.26x of vLLM's single GPU at c128
@@ -1353,3 +1355,36 @@ Status values: Not started / In progress / PR opened / Merged.
     prefill), not its own cost. At K = 2, 19173 of the 63268 rank-steps of decode (30 %) are empty: an idle GPU in lock step
 - Results in `build/aiperf/ours-dp1|dp2|dp4|dp8-Qwen3-30B-A3B/`, `vllm-Qwen3-30B-A3B/W2hi/`, `vllm-dp2ep-Qwen3-30B-A3B/W6|W2hi/`
   (not committed)
+- Addendum, batch-size cap at high concurrency (Modal, 2026-11-30; W2hi only, Qwen3-30B-A3B, same flags as above except
+  `--max-batch-size 128 --num-kv-blocks 1280` per engine core: 128 sequences x `blocks_for(512 + 128)` = 10 blocks = 1280 blocks,
+  6 MiB each = **7.5 GiB** per engine core). Both runs exit 0, 0 errors. The cap-32 rows are the runs above (kept locally in
+  `W2hi-mbs32/`):
+
+    | K | Concurrency | Cap | Output tok/s | Req/s | TTFT avg / p50 / p99 (ms) | ITL avg / p50 / p99 (ms) | Errors |
+    |---|---|---|---|---|---|---|---|
+    | 1 | c64 | 32 | 457.8 | 3.577 | 8983.7 / 10031.5 / 10913.3 | 61.22 / 60.03 / 71.16 | 0 |
+    | 1 | c64 | 128 | 737.8 | 5.765 | 3063.0 / 3702.0 / 3987.1 | 63.14 / 57.78 / 85.09 | 0 |
+    | 1 | c128 | 32 | 454.4 | 3.551 | 24329.5 / 27308.8 / 29121.9 | 65.89 / 66.06 / 72.32 | 0 |
+    | 1 | c128 | 128 | 969.3 | 7.575 | 5161.3 / 6357.9 / 8181.5 | 91.96 / 81.80 / 127.65 | 0 |
+    | 2 | c64 | 32 | 915.5 | 7.155 | 1780.1 / 2095.9 / 2328.0 | 56.26 / 53.46 / 68.20 | 0 |
+    | 2 | c64 | 128 | 869.0 | 6.792 | 1772.5 / 2117.1 / 2381.2 | 60.10 / 57.76 / 72.54 | 0 |
+    | 2 | c128 | 32 | 914.3 | 7.145 | 8984.1 / 10015.0 / 11409.4 | 62.10 / 61.60 / 69.42 | 0 |
+    | 2 | c128 | 128 | 1271.3 | 9.935 | 2435.2 / 2921.2 / 4915.5 | 81.79 / 76.87 / 97.61 | 0 |
+
+    - c64: K2/K1 throughput, cap 32 2.00, cap 128 1.18; cap 128 / cap 32: K=1 1.61, K=2 0.95
+    - c128: K2/K1 throughput, cap 32 2.01, cap 128 1.31; cap 128 / cap 32: K=1 2.13, K=2 1.39
+
+  - Decode step from the step log (cap 128; median over steps with batch b-2..b): K = 1 **56.53 ms at batch 64** (631 steps),
+    **70.63 ms at batch 128** (622 steps); K = 2 (at most 64 per rank at c128) 59.93 ms at batch 64 (1238 rank-steps), 48.98 ms
+    at 32. (Cap 32: 47.5 ms at batch 32.)
+  - Prefill: with a cap of 128 the arrivals of a closed loop are admitted together, so prefills are large: K = 1 up to 84
+    sequences x 512 tokens in one forward (4.8 s), K = 2 34-63 sequences per rank (2.2-4.0 s). Every running sequence waits
+    for them, which is why ITL grows with the cap (K = 1 c128 91.96 against 65.89 ms; K = 2 c128 81.79 against 62.10 ms) while
+    TTFT falls (K = 1 c128 5.2 s against 24.3 s)
+  - **The K = 2 / K = 1 gain does not remain**: 1.18x at c64 and 1.31x at c128 with cap 128, against 2.00x and 2.01x with cap
+    32. K = 1 gains 1.61x (c64) and 2.13x (c128) from the larger cap; K = 2 gains 0.95x and 1.39x (c64 with cap 32 already had
+    32 per rank, so the cap changes only how many are admitted per prefill). What K = 2 adds over K = 1 at the same cap is
+    the split of the prefill and decode work over two GPUs minus the expert exchanges and the lock step (the batch-64 step is
+    59.9 ms at K = 2 against 56.5 ms at K = 1)
+  - The Stage 10 reading above is corrected in place (the K = 2 / K = 1 and scaling bullets). The K = 4 / 8 scaling runs
+    used cap 32 and were not rerun
