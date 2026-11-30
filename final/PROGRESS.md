@@ -1402,7 +1402,7 @@ Status values: Not started / In progress / PR opened / Merged.
     used cap 32 and were not rerun
 
 ## Stage 14 output (implementation checks, single-command measurement)
-- Branch `final-stage-14-checks` from `final` at fad378a, PR to `final`. No kernel change. The stage table is left for the merge
+- Branch `final-stage-14-checks` from `final` at fad378a, PR [#47](https://github.com/sunnypeony/neu-hpc-for-ai/pull/47) to `final`; status: PR opened. No kernel change. The stage table is left for the merge
 - The "Check Implementation" items, the 962-line example and the 3072 / 1024 measurement are taken from the Stage 14
   instructions; `docs/assignment/Final_project.md` does not contain them
 - 1a, no SIMT kernels: `grep` over `kernels/`, `modules/`, `engine/`, `multigpu/`: 23 kernel definitions, all `__tile_global__`
