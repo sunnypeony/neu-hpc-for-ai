@@ -42,6 +42,8 @@ WORKLOADS = {
     "W1": [config(f"isl{isl}", isl, 128, concurrency=1) for isl in (128, 512, 2048)],
     # W2 concurrency sweep: throughput against latency, batching efficiency.
     "W2": [config(f"c{c}", 512, 128, concurrency=c) for c in (1, 4, 8, 16, 32)],
+    # W2 extended to the concurrencies of the K-GPU scaling runs (final Stage 10), same ISL / OSL.
+    "W2hi": [config(f"c{c}", 512, 128, concurrency=c) for c in (64, 128)],
     # W3 prefill-heavy against decode-heavy.
     "W3": [config("isl2048-osl32", 2048, 32, concurrency=8), config("isl128-osl512", 128, 512, concurrency=8)],
     # W4 very different output lengths: static batches against continuous batching.
@@ -84,6 +86,10 @@ def aiperf_command(model, c, artifact_dir):
             *load, "--request-count", str(c["requests"]),
             *(["--warmup-request-count", str(c["warmup"])] if c["warmup"] else []),
             "--random-seed", "0", "--request-timeout-seconds", str(WORKLOAD_TIMEOUT),
+            # Neither optional collector has a source here (our server has no Prometheus /metrics, no DCGM exporter on either
+            # server); a disabled collector stops heartbeating and is reaped, which fails the run ("ProducerReaped", exit 1)
+            # when it happens before its empty results are delivered (final Stage 10). Only the request metrics are used.
+            "--no-server-metrics", "--no-gpu-telemetry",
             "--ui-type", "simple", "--artifact-dir", artifact_dir]
 
 
