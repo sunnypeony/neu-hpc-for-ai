@@ -1143,7 +1143,7 @@ Status values: Not started / In progress / PR opened / Merged.
   investigated)
 
 ## Stage 7 output (Part 1: our Qwen3-30B-A3B server vs vLLM on one H200)
-- Branch `final-stage-7-moe-aiperf` from `final` at 18810c2 (Stage 6 PR #41 and Stage 7a PR #42 merged), PR to `final`; status: PR
+- Branch `final-stage-7-moe-aiperf` from `final` at 18810c2 (Stage 6 PR #41 and Stage 7a PR #42 merged), PR [#43](https://github.com/sunnypeony/neu-hpc-for-ai/pull/43) to `final`; status: PR
   opened. Measurement only: no change to `kernels/`, `modules/`, `tests/`, `server/` or the Modal scripts. The stage table is left for the merge
 - Checkpoint: `Qwen/Qwen3-30B-A3B` is already pinned to `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` in `server.REVISIONS` (Stage 6),
   the commit vLLM loaded in Stage 7a; no change needed
