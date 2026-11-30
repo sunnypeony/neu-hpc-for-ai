@@ -97,6 +97,8 @@ class Server:
         # Qwen3-30B-A3B (final Stage 6): the experts of every MoE layer stacked once (model_lib.stack_experts); the model
         # kind comes from the checkpoint's config.json (num_experts), the rest of the server is the same.
         model_lib.stack_experts(self.weights, self.config, ep)
+        # Return the per-expert tensors (and an EP rank's dropped experts) to the device, not torch's cache.
+        torch.cuda.empty_cache()
         self.ep = ep
         self.kv_blocks = KVBlocks(self.config, num_kv_blocks) if num_kv_blocks else None
 
