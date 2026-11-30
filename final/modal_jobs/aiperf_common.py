@@ -2,6 +2,7 @@
 for a server on localhost, running the configurations of a workload one after another in the server's container, and
 saving the results. The two scripts differ only in the image and how the server is started."""
 import gzip
+import json
 import subprocess
 import time
 import urllib.request
@@ -53,6 +54,9 @@ WORKLOADS = {
     "W5": [config("isl1024-osl256-c32", 1024, 256, concurrency=32)],
     # Weekly long-context measurement of the final project (CLAUDE.md): one 131072-token sequence, 256 output tokens.
     "long128k": [config("isl131072-osl256", 131072, 256, concurrency=1, requests=3, warmup=1)],
+    # The assignment's single-command measurement (final Stage 14): one sequence, 3072 input and 1024 output tokens, after one
+    # warm-up request.
+    "single": [config("isl3072-osl1024", 3072, 1024, concurrency=1, requests=1, warmup=1)],
     # TTFT scaling sweep of the weekly measurement's configuration (final Stage 0 step 10): 1 request per length, no warm-up.
     "sweep": [config(f"isl{n}-osl16", n, 16, concurrency=1, requests=1, warmup=0) for n in (4096, 8192, 16384, 32768)],
 }
@@ -139,4 +143,12 @@ def save(results, name):
             (out / path).write_bytes(data)
         (out / "run.txt").write_text(f"requests {result['requests']} seconds {result['seconds']:.1f} exit {result['status']}\n")
         print(f"{name}/{config_name}: {result['requests']} requests, {result['seconds']:.0f} s, exit {result['status']} -> {out}")
+    print(f"\n{name}: TTFT and ITL in ms (avg / p50 / p99), output tokens/s")
+    print(f"{'configuration':<22} {'TTFT':>26} {'ITL':>26} {'tok/s':>9}")
+    for config_name, result in results.items():
+        if "profile_export_aiperf.json" in result["files"]:
+            d = json.loads(result["files"]["profile_export_aiperf.json"])
+            t, i = d["time_to_first_token"], d["inter_token_latency"]
+            print(f"{config_name:<22} {t['avg']:>9.1f} / {t['p50']:>6.1f} / {t['p99']:>6.1f} "
+                  f"{i['avg']:>9.3f} / {i['p50']:>6.3f} / {i['p99']:>6.3f} {d['output_token_throughput']['avg']:>9.1f}")
     return max(result["status"] for result in results.values())

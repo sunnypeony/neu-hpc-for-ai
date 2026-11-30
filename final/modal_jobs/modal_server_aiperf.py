@@ -9,6 +9,8 @@ Run from final/:
         --max-batch-size 32 --num-kv-blocks 6000 [--only c8] [--requests 16] [--repeat 3] [--rates 0.5,1,2 for W6]
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name long128k \
         --max-batch-size 1 --num-kv-blocks 2100 --rope-scaling '<json>'                  # weekly long-context measurement
+    modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --workload-name single --max-batch-size 32 \
+        --num-kv-blocks 6400                                         # one sequence, 3072 in / 1024 out (prints the TTFT / ITL table)
     modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --log-steps --workload-name sweep \
         --max-batch-size 1 --num-kv-blocks 2100 [--timeout 14400]                         # TTFT scaling sweep
 """

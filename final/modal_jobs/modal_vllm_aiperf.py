@@ -14,6 +14,7 @@ Run from final/:
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name long128k --yarn --max-model-len 131328 \
         [--allow-long-max-model-len]                                                     # weekly long-context measurement
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-30B-A3B --workload-name W1,W2,W3,W4,W5 [--gpus 2]
+    modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name single   # one sequence, 3072 in / 1024 out
 
 --workload-name takes several workloads separated by commas, run one after another against the same vLLM server (their
 configuration names must differ). --gpus K > 1 runs vLLM on gpu="H200:K" with data parallelism K and expert parallelism
