@@ -29,8 +29,14 @@ Status values: Not started / In progress / PR opened / Merged.
 | 9 | final-stage-9-dp-ep | DP + EP of Qwen3-30B-A3B over K GPUs (Part 3) | [#44](https://github.com/sunnypeony/neu-hpc-for-ai/pull/44) | Merged |
 | 10 | final-stage-10-multigpu-aiperf | Multi-GPU measurements (Part 3, Part 5) | [#46](https://github.com/sunnypeony/neu-hpc-for-ai/pull/46) | Merged |
 | 11 | final-stage-11-process-arch | vLLM process architecture (Part 5), dense DP | [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) | Merged |
-| 12 |  | Part 4 optimization (3x) |  | Not started (Part 4 not met; README section 7) |
-| 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | [#45](https://github.com/sunnypeony/neu-hpc-for-ai/pull/45) | PR opened |
+| 12 |  | Part 4 optimization (3x) |  | Done through Stages 16-19 (Part 4 not met: README section 5, Part 4) |
+| 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | [#45](https://github.com/sunnypeony/neu-hpc-for-ai/pull/45) | Merged |
+| 14 | final-stage-14-checks | Implementation checks, single-command measurement | [#47](https://github.com/sunnypeony/neu-hpc-for-ai/pull/47) | Merged |
+| 15 | final-stage-15-any-k | Expert parallelism for any K from 1 to 8 | [#48](https://github.com/sunnypeony/neu-hpc-for-ai/pull/48) | Merged |
+| 16 | final-stage-16-decode-gemm | Decode matrix-multiplication tiles, fused q / k / v (Part 4) | [#51](https://github.com/sunnypeony/neu-hpc-for-ai/pull/51) | Merged |
+| 17 | final-stage-17-route | Part 4 gap table; parallel MoE route kernels | [#49](https://github.com/sunnypeony/neu-hpc-for-ai/pull/49) | Merged |
+| 18 | final-stage-18-ep-nosync | No-sync expert-parallel exchange (experiment) | [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) | PR opened (not in `final` at Stage 19) |
+| 19 | final-stage-19-final-numbers | Final Part 4 measurement and documentation | | In progress |
 
 ## Pending decisions (open at Stage 13) and what was done in their absence
 - P1 (whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations): Part 4 was not attempted; the
@@ -1140,6 +1146,94 @@ Status values: Not started / In progress / PR opened / Merged.
 - Results in `build/aiperf/ours-full-Qwen3-4B/`, `ours-full-Qwen3-30B-A3B/`, `vllm-Qwen3-4B/`, `vllm-Qwen3-30B-A3B/`,
   `ours-full-yarn-Qwen3-4B/sweep/` (not committed)
 
+## Stage 19 output (final Part 4 measurement and documentation)
+- Branch `final-stage-19-final-numbers` from `final` at f664d83 (Stages 16 #51 and 17 #49 merged); PR to `final`. Measurement
+  and documentation only: no kernel or server change
+- Step 1, Qwen3-30B-A3B on one H200, W1-W6 (Modal H200, 2026-11-30; `modal_server_aiperf --mode full --log-steps
+  --max-batch-size 32 --num-kv-blocks 1088`, W6 at 1, 2, 2.5, 3 req/s). vLLM: Stage 16's same-day runs (2026-11-30, in this
+  container's `build/aiperf/vllm-Qwen3-30B-A3B/`). Every run exit 0, 0 errors. Request latency avg / p99 (ms), TTFT / ITL avg
+  (ms); **cells above 3x bold and marked ⚠**:
+
+  | Workload | Config | Ours latency | vLLM latency | Ratio avg | Ratio p99 | Ours TTFT / ITL | vLLM TTFT / ITL | Errors |
+  |---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 1477 / 1492 | 490 / 492 | **3.01** ⚠ | **3.03** ⚠ | 31.0 / 11.38 | 18.7 / 3.71 | 0 |
+  | W1 | isl512 | 1513 / 1559 | 497 / 499 | **3.04** ⚠ | **3.12** ⚠ | 51.7 / 11.51 | 23.6 / 3.73 | 0 |
+  | W1 | isl2048 | 1589 / 1601 | 547 / 565 | 2.91 | 2.83 | 125.0 / 11.53 | 63.7 / 3.80 | 0 |
+  | W2 | c1 | 1501 / 1506 | 497 / 499 | **3.02** ⚠ | **3.02** ⚠ | 50.8 / 11.42 | 23.7 / 3.73 | 0 |
+  | W2 | c4 | 1992 / 2046 | 866 / 1753 | 2.30 | 1.17 | 130.5 / 14.66 | 194.8 / 5.29 | 0 |
+  | W2 | c8 | 2476 / 2527 | 943 / 960 | 2.63 | 2.63 | 213.4 / 17.82 | 97.4 / 6.66 | 0 |
+  | W2 | c16 | 3237 / 3286 | 1155 / 1183 | 2.80 | 2.78 | 371.1 / 22.57 | 141.6 / 7.98 | 0 |
+  | W2 | c32 | 4108 / 4185 | 1480 / 1582 | 2.78 | 2.64 | 724.7 / 26.65 | 203.9 / 10.05 | 0 |
+  | W3 | isl2048-osl32 | 1400 / 1417 | 480 / 494 | 2.91 | 2.87 | 735.8 / 21.44 | 222.4 / 8.33 | 0 |
+  | W3 | isl128-osl512 | 10169 / 10313 | 3535 / 3584 | 2.88 | 2.88 | 104.6 / 19.70 | 77.9 / 6.77 | 0 |
+  | W4 | osl256-std128 | 4935 / 9006 | 1896 / 3482 | 2.60 | 2.59 | 104.8 / 19.84 | 68.7 / 7.48 | 0 |
+  | W5 | isl1024-osl256-c32 | 8919 / 8991 | 3027 / 3175 | 2.95 | 2.83 | 1467.6 / 29.23 | 307.6 / 10.67 | 0 |
+  | W6 | rate1 | 2073 / 2875 | 608 / 944 | **3.41** ⚠ | **3.04** ⚠ | 63.6 / 15.82 | 45.3 / 4.43 | 0 |
+  | W6 | rate2 | 2477 / 3479 | 728 / 1173 | **3.40** ⚠ | 2.97 | 66.5 / 18.99 | 58.2 / 5.27 | 0 |
+  | W6 | rate2.5 | 2815 / 3856 | 1185 / 3285 | 2.38 | 1.17 | 68.4 / 21.63 | 237.6 / 7.46 | 0 |
+  | W6 | rate3 | 2854 / 3794 | 854 / 1360 | **3.34** ⚠ | 2.79 | 68.8 / 21.94 | 64.9 / 6.21 | 0 |
+
+  - Range 2.30 (W2 c4) - 3.41 (W6 1 req/s) (Stage 17: 3.32-6.91; Stage 7: 4.16-10.26). vLLM's W2 c4 and W6 2.5 req/s runs
+    have a TTFT tail (p99 1754 / 3285 ms), so those two ratios are low
+  - decode step median by batch (step log; batch: ms, steps): 1: 11.2 (21057), 2: 13.0 (1902), 4: 14.5 (2288), 8: 18.3
+    (4538), 16: 21.9 (696), 32: 27.1 (1900). Stage 17: 14.17 / 17.07 / 20.75 / 28.06 / 35.76 / 44.14; Stage 16 (before 17):
+    16.4 / - / - / 23.6 / - / 32.2 at 1 / 8 / 32
+- Step 2, weekly 128K on Qwen3-4B (`--rope-scaling` YaRN 4.0625, `--max-batch-size 1 --num-kv-blocks 2100`, 1 warm-up + 3):
+  TTFT 29538.3 ms (2.8x), ITL 15.280 ms (1.9x, was 18.258 at Stage 4), request latency 33434.8 ms (vLLM 12654 ms: 2.64x);
+  prefill forwards 28905-28942 ms, decode steps mean 15.05 ms; 0 errors. Row added to `benchmark/weekly_report.md`.
+  Qwen3-4B W1-W6: Stage 16's numbers stand (Stage 17 does not touch the dense path)
+- Step 3, Qwen3-30B-A3B at K = 2: **pending**. PR #50 (Stage 18) is not in `final` (its last commit marks the batch 8-16
+  regression as an experiment, not to be merged); the run waits for the user's word on it. Stage 17's K = 2 numbers (before
+  Stage 16's tiles) were 3.37-4.94x
+- Step 4, README section 5 "Part 4": one table of avg / p99 ratios for Qwen3-4B, 30B one GPU and K = 2, plus the weekly 128K;
+  the configurations meeting 3x and the measured causes. Prefill share of each run (time in prefill steps / all steps, from
+  the step logs; mean decode batch):
+
+  ```
+  Qwen3-4B W1 isl128: prefill share 1.6 % decode mean batch 1.0
+  Qwen3-4B W1 isl2048: prefill share 6.7 % decode mean batch 1.0
+  Qwen3-4B W1 isl512: prefill share 2.4 % decode mean batch 1.0
+  Qwen3-4B W2 c1: prefill share 2.5 % decode mean batch 1.0
+  Qwen3-4B W2 c16: prefill share 16.0 % decode mean batch 15.9
+  Qwen3-4B W2 c32: prefill share 23.7 % decode mean batch 31.8
+  Qwen3-4B W2 c4: prefill share 6.6 % decode mean batch 4.0
+  Qwen3-4B W2 c8: prefill share 10.5 % decode mean batch 7.9
+  Qwen3-4B W3 isl128-osl512: prefill share 1.0 % decode mean batch 8.0
+  Qwen3-4B W3 isl2048-osl32: prefill share 67.8 % decode mean batch 7.8
+  Qwen3-4B W4 osl256-std128: prefill share 8.3 % decode mean batch 6.4
+  Qwen3-4B W5 isl1024-osl256-c32: prefill share 22.6 % decode mean batch 31.9
+  Qwen3-4B W6 rate0.5: prefill share 3.3 % decode mean batch 1.3
+  Qwen3-4B W6 rate1.5: prefill share 4.9 % decode mean batch 2.2
+  Qwen3-4B W6 rate1: prefill share 4.1 % decode mean batch 1.7
+  Qwen3-4B W6 rate2: prefill share 5.9 % decode mean batch 2.7
+  Qwen3-30B-A3B W1 isl128: prefill share 2.7 % decode mean batch 1.0
+  Qwen3-30B-A3B W1 isl2048: prefill share 7.4 % decode mean batch 1.0
+  Qwen3-30B-A3B W1 isl512: prefill share 3.2 % decode mean batch 1.0
+  Qwen3-30B-A3B W2 c1: prefill share 3.2 % decode mean batch 1.0
+  Qwen3-30B-A3B W2 c16: prefill share 12.6 % decode mean batch 15.9
+  Qwen3-30B-A3B W2 c32: prefill share 18.6 % decode mean batch 31.8
+  Qwen3-30B-A3B W2 c4: prefill share 7.0 % decode mean batch 4.0
+  Qwen3-30B-A3B W2 c8: prefill share 9.0 % decode mean batch 7.9
+  Qwen3-30B-A3B W3 isl128-osl512: prefill share 1.0 % decode mean batch 8.0
+  Qwen3-30B-A3B W3 isl2048-osl32: prefill share 57.6 % decode mean batch 7.8
+  Qwen3-30B-A3B W4 osl256-std128: prefill share 5.9 % decode mean batch 6.4
+  Qwen3-30B-A3B W5 isl1024-osl256-c32: prefill share 17.6 % decode mean batch 31.9
+  Qwen3-30B-A3B W6 rate1: prefill share 5.8 % decode mean batch 2.1
+  Qwen3-30B-A3B W6 rate2.5: prefill share 10.8 % decode mean batch 5.2
+  Qwen3-30B-A3B W6 rate2: prefill share 8.8 % decode mean batch 3.8
+  Qwen3-30B-A3B W6 rate3: prefill share 12.5 % decode mean batch 6.3
+  ```
+
+  - Qwen3-4B (above 3x at W2 c8-c32, W3, W4, W5): the dense decode step is 3.1-3.5x of vLLM's ITL from batch 8 on (11.2 /
+    16.6 ms at batch 8 / 32 against 3.61 / 4.77 ms), and prefills stall the decodes (10.5-23.7 % of the step time at W2
+    c8-c32, 22.6 % at W5, 67.8 % at W3 isl2048-osl32)
+  - Qwen3-30B-A3B (above 3x at W1 isl128 / isl512, W2 c1, W6 1 / 2 / 3 req/s): batch 1, the decode step (11.2 ms against
+    3.73 ms, 3.0x); W6, the whole-prefill stalls of Poisson arrivals (ITL 15.8-21.9 ms against 13.0-18.3 ms decode steps at
+    batch 2-8). At medium batch the MoE expert kernels are within 3x (2.7x at batch 8 and 32): **this differs from the
+    expected cause** (medium-batch MoE expert kernels); no per-kernel breakdown was taken in this stage
+- **Part 4 is not met**: 9 / 16 Qwen3-4B and 6 / 16 Qwen3-30B-A3B (one GPU) configurations are above 3x in the average; the
+  weekly 128K meets it (2.64x)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -1167,6 +1261,7 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 6: for MoE models L is a sanity check under router flips (all 5 steps over the limit accepted by the router
   near-tie rule); the strict check is the MoE module test. `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
   time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
+- Stage 19: Part 4 not met (README section 5, Part 4); Qwen3-30B-A3B K = 2 final run pending on PR #50 (Stage 18)
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
 - Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step
