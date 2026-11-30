@@ -217,7 +217,7 @@ Ours through the load balancer (`server/dp_launch.py`, `--max-batch-size 32 --nu
 | W5 | isl1024-osl256-c32 | 2222.4 / 47.70 | 305.5 / 9.86 | 7.28, 4.84, 0.20 | 3762.0 / 47.10 | 0.59, 1.01, 1.10 |
 | W6 | 1 / 2 / 2.5 / 3 req/s | 150.9 / 171.0 / 173.8 / 193.7, ITL 37.24 / 48.01 / 52.52 / 56.01 | 81.6 / 80.5 / 79.1 / 91.9, ITL 5.99 / 7.19 / 7.75 / 8.51 | TTFT 1.85-2.20, ITL 6.22-6.78, tok/s 0.85-0.95 | 178.5 / 273.8 / 401.9 / 693.8, ITL 34.61 / 61.51 / 68.51 / 72.28 | TTFT 0.28-0.85, ITL 0.77-1.08 |
 
-Against vLLM on two H200, ours at K = 2 has ITL 4.5-6.8x, TTFT 1.9-7.3x and 0.18-0.23x of its output throughput on W1-W5
+Against vLLM on two H200, ours at K = 2 has ITL 4.5-5.5x, TTFT 1.9-7.3x and 0.18-0.23x of its output throughput on W1-W5
 (our decode step at batch 1 is 22 ms against vLLM's 5 ms ITL). Against our K = 1, K = 2 lowers TTFT from c4 on (prefills of
 different requests run on different ranks) but is slower per token at low concurrency (ITL 1.23-1.41x at W1 and W2 c1:
 every step adds the expert exchanges, and both ranks run every step in lock step); at c16-c32 ITL is equal and throughput

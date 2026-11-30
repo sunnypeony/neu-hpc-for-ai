@@ -1343,7 +1343,7 @@ Status values: Not started / In progress / PR opened / Merged.
     - idle decode: 39895 empty forwards, median 19.99 ms, p10 / p90 19.69 / 23.55 ms
 
 - Reading:
-  - **Ours K = 2 against vLLM on two H200**: ITL 4.5-6.8x, TTFT 1.9-7.3x, output throughput 0.18-0.23x on W1-W5; on W6 the
+  - **Ours K = 2 against vLLM on two H200**: ITL 4.5-5.5x (corrected after the merge: was 4.5-6.8x, which merged the W6 range), TTFT 1.9-7.3x, output throughput 0.18-0.23x on W1-W5; on W6 the
     throughput follows the offered rate (0.85-0.95x) and ITL is 6.2-6.8x. The gap is our per-step cost: our decode step at
     batch 1 is 22 ms against vLLM's 5 ms ITL
   - **Ours K = 2 against K = 1** (same architecture): at low concurrency K = 2 is slower per token (ITL 1.23-1.41x at W1 and
