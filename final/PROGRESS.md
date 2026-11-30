@@ -902,8 +902,25 @@ Status values: Not started / In progress / PR opened / Merged.
       set equals HF fp32's. At the earlier positions of request 5, however, 80 of the 87 positions (prompt and steps 1-22)
       have layers with a near tie and our set != HF fp32's (e.g. step 15: layers 6, 11, 14, 28, 37, 41, 43, 45; step 16:
       9 layers); those choices reach step 23 through the KV cache (uncommitted analysis)
-    - Result: **L still FAIL** (4 of 5 steps accepted). Not changed further: whether the rule should also count near-tie
-      differences at the earlier positions of the request is a human decision
+    - Result of the first rule: L still FAIL (4 of 5 steps accepted)
+  - **User decision (rule extended)**: a step over the limit is also accepted when an earlier position of the same
+    request (prompt or earlier step) has a layer with a router near tie (same margin) where our experts differ from HF
+    fp32's. Reason: a token's keys and values depend on the experts chosen at its own position, so an expert flip at an
+    earlier position changes every later step through the KV cache (request 5 step 23 has no flip at its own position but
+    79 of its 86 earlier positions have one). For MoE models L is a sanity check under router flips; the strict numerical
+    check of the MoE computation is the module test `Qwen3MoeSparseMoeBlock` (near-tie tokens excluded, TOL derivation)
+  - `compare` rerun with the extended rule: **D PASS (1.456), E PASS (7 / 7), L PASS**, all 5 steps accepted:
+
+    | Request, step (position) | ratio | flip layers at the position | earlier positions with flips | accepted by |
+    |---|---|---|---|---|
+    | 0, 0 (14) | 2.079 | 17, 36, 43, 45 | 13 of 14 | its position |
+    | 0, 9 (23) | 2.254 | 3, 21, 22, 24, 25, 28, 29, 37, 44, 47 | 22 of 23 | its position |
+    | 1, 2 (4) | 3.060 | 31 | 4 of 4 | its position |
+    | 5, 23 (86) | 3.302 | none | 79 of 86 | an earlier position |
+    | 6, 28 (137) | 3.972 | 19, 20, 21, 32, 40 | 130 of 137 | its position |
+
+    The first earlier position is position 0 in every request: the first token has a near tie with a different expert set
+    in 26-32 of the 48 layers
   - Evidence for request 6 step 28 (position 137), top_k-th / (top_k + 1)-th router logits and expert sets:
 
     | Layer | ours | HF bf16 | HF fp32 |
@@ -946,8 +963,9 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
-- Stage 6 (user decision): L of MoE models accepts a step over the limit when, at its position, a layer has a router
-  near tie in our logits and our experts there differ from HF fp32's (CLAUDE.md)
+- Stage 6 (user decisions): L of MoE models accepts a step over the limit when, at its position or an earlier position of
+  the same request, a layer has a router near tie in our logits and our experts there differ from HF fp32's (KV-cache
+  dependence); for MoE models L is a sanity check, the MoE module test the strict check (CLAUDE.md)
 - Stage 6: MoE references use HF `experts_implementation="eager"`; router near-tie cases are drawn again (2-ulp rule for
   the block, the HF bf16 / fp32 drift rule inside layers); the 30B-A3B-size module case uses moe_intermediate_size 512
   (SQLite blob limit); the MoE design: explicit permuted copy, one-CTA route kernel, 7 launches per layer
@@ -957,8 +975,8 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
-- Stage 6: L of Qwen3-30B-A3B: 5 steps over the limit; the MoE router rule (user decision) accepts 4; request 5 step 23
-  is explained by near-tie expert differences at earlier positions only (human decision whether to count those). `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
+- Stage 6: for MoE models L is a sanity check under router flips (all 5 steps over the limit accepted by the router
+  near-tie rule); the strict check is the MoE module test. `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
   time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)

@@ -163,12 +163,25 @@ def router_logits(over, ours):
     return result
 
 
+def flipped_layers(logits, k, position, top_k):
+    """Layers where, at position of request k, our router logits have a near tie and our expert set differs from HF
+    fp32's."""
+    layers = []
+    for layer in range(logits["ours"][k].shape[0]):
+        ours_row = logits["ours"][k][layer, position][None]
+        if near_ties(ours_row, top_k)[0] and router_sets(ours_row, top_k) != router_sets(logits["fp32"][k][layer, position][None], top_k):
+            layers.append(layer)
+    return layers
+
+
 def moe_accepted(over, ours):
-    """MoE models (final Stage 6 decision): an L step over the limit is accepted when, at its position, some layer has a
-    router near tie in our logits (top_k-th and (top_k + 1)-th within tests/moe_inputs.py's 2-ulp margin) and our selected
-    experts there differ from HF fp32's. Prints, per step, every layer with a near tie or a difference between the three
-    expert sets (the top_k-th / (top_k + 1)-th logits and the sets of ours, HF bf16, HF fp32). Returns {(request, step):
-    accepted}."""
+    """MoE models (final Stage 6 decisions): an L step over the limit is accepted when, at its position or at an earlier
+    position of the same request (prompt or earlier step; their expert choices reach the step through the KV cache), some
+    layer has a router near tie in our logits (top_k-th and (top_k + 1)-th within tests/moe_inputs.py's 2-ulp margin) and
+    our selected experts there differ from HF fp32's. Prints, per step, every layer with a near tie or a difference between
+    the three expert sets at its position (the top_k-th / (top_k + 1)-th logits and the sets of ours, HF bf16, HF fp32),
+    and for a step accepted by an earlier position the number of such earlier positions and the first one. Returns
+    {(request, step): accepted}."""
     top_k = json.loads((directory / "config.json").read_text())["num_experts_per_tok"]
     logits = router_logits(over, ours)
     accepted = {}
@@ -189,8 +202,14 @@ def moe_accepted(over, ours):
                     print(f"  layer {layer}: near tie (ours) {tie}; " + "; ".join(
                         f"{name} {top_k}th / {top_k + 1}th {edges[name][0]:.4f} / {edges[name][1]:.4f} experts {sets[name]}"
                         for name in ("ours", "bf16", "fp32")))
-            accepted[(k, t)] = bool(layers)
-            print(f"  {'accepted' if layers else 'not accepted'}: layers with a near tie and ours != HF fp32: {layers}")
+            earlier = [(p, flipped_layers(logits, k, p, top_k)) for p in range(position)]
+            earlier = [(p, l) for p, l in earlier if l]
+            accepted[(k, t)] = bool(layers or earlier)
+            print(f"  layers with a near tie and ours != HF fp32 at this position: {layers}; earlier positions with such "
+                  f"layers: {len(earlier)} of {position}" + (f", first position {earlier[0][0]} (layers {earlier[0][1]})"
+                                                             if earlier else ""))
+            print(f"  {'accepted' if accepted[(k, t)] else 'not accepted'}"
+                  + ("" if layers or not earlier else " (by an earlier position)"))
     return accepted
 
 
