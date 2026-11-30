@@ -27,7 +27,7 @@ Status values: Not started / In progress / PR opened / Merged.
 | 7 | final-stage-7-moe-aiperf | AIPerf for Part 1 (our Qwen3-30B-A3B server vs vLLM, one H200) | [#43](https://github.com/sunnypeony/neu-hpc-for-ai/pull/43) | Merged |
 | 8 | final-stage-8-a2a-mock | All-to-all mock (Part 2) | [#39](https://github.com/sunnypeony/neu-hpc-for-ai/pull/39) | Merged |
 | 9 | final-stage-9-dp-ep | DP + EP of Qwen3-30B-A3B over K GPUs (Part 3) | [#44](https://github.com/sunnypeony/neu-hpc-for-ai/pull/44) | Merged |
-| 10 |  | Multi-GPU measurements (Part 3, Part 5) |  | In progress (session B) |
+| 10 | final-stage-10-multigpu-aiperf | Multi-GPU measurements (Part 3, Part 5) | [#46](https://github.com/sunnypeony/neu-hpc-for-ai/pull/46) | Merged |
 | 11 | final-stage-11-process-arch | vLLM process architecture (Part 5), dense DP | [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) | Merged |
 | 12 |  | Part 4 optimization (3x) |  | Not started (Part 4 not met; README section 7) |
 | 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | [#45](https://github.com/sunnypeony/neu-hpc-for-ai/pull/45) | PR opened |

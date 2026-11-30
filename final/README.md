@@ -18,9 +18,9 @@ assignment text and its two figures.
 | 0 | Qwen3-4B within 10x of vLLM in TTFT and ITL on every workload | 1-4 (5: check) | met (W1-W6 and 128K, section 5) |
 | 1 | Qwen3-30B-A3B: the sparse MoE block, model and server on one H200; AIPerf vs vLLM | 6, 7 (7a: vLLM) | correct (section 4); ratios in section 5 |
 | 2 | Two-GPU mock of the MoE all-to-all (figure 1): routing, permutation, dispatch, mock experts, combine, un-permutation, scale | 8 | done, exact check on 2 H200 |
-| 3 | DP + EP of Qwen3-30B-A3B over K H200 (K = 1, 2, 4, 8): experts split over the engine cores, tokens exchanged with NCCL | 9 (10: measurements) | correct at K = 1, 2, 4; measurements: Stage 10 |
+| 3 | DP + EP of Qwen3-30B-A3B over K H200 (K = 1, 2, 4, 8): experts split over the engine cores, tokens exchanged with NCCL | 9, 10 (measurements) | correct at K = 1, 2, 4; measured at K = 1, 2, 4, 8 (section 5) |
 | 4 | TTFT and ITL within 3x of vLLM for any workload | (12) | **not met** (section 7) |
-| 5 | vLLM V1 process architecture on one node (figure 2): load balancer, K API servers, DP coordinator, K engine cores | 11 (DP), 9 (EP waves) | done |
+| 5 | vLLM V1 process architecture on one node (figure 2): load balancer, K API servers, DP coordinator, K engine cores | 11 (DP), 9 (EP waves), 10 | done |
 
 Performance work by stage (Qwen3-4B; details and the profiling that led to each in `PROGRESS.md` and
 `benchmark/slowdown_analysis.md`): Stage 1 bf16 PV in the fused attention (removes a 6 KB register spill) and the causal
@@ -198,14 +198,62 @@ at 2.5 and 3 req/s (no chunked prefill, section 7).
 
 ### Part 3: Qwen3-30B-A3B, DP + EP over K H200 (Stage 10)
 
-`[Stage 10: our TTFT / ITL / throughput at K = 1, 2, 4, 8 on the Stage 10 workloads, vs vLLM DP + EP on 2 H200 (Stage 7a /
-10a baselines in PROGRESS.md) and vs our single H200 (Part 1 table), with the ratios]`
+Ours through the load balancer (`server/dp_launch.py`, `--max-batch-size 32 --num-kv-blocks 1088` per engine core), vLLM
+0.32.0 with DP 2 + EP on two H200. TTFT / ITL averages in ms; ratios of the averages.
 
-### Part 5: process architecture (Stage 11 dense DP; Stage 10)
+| Workload | Configuration | Ours K = 2 TTFT / ITL | vLLM 2 GPU TTFT / ITL | K=2 / vLLM: TTFT, ITL, tok/s | Ours K = 1 TTFT / ITL | K=2 / K=1: TTFT, ITL, tok/s |
+|---|---|---|---|---|---|---|
+| W1 | isl128 | 58.5 / 24.26 | 29.5 / 5.05 | 1.98, 4.80, 0.21 | 70.7 / 19.73 | 0.83, 1.23, 0.82 |
+| W1 | isl512 | 119.7 / 24.54 | 31.4 / 5.06 | 3.82, 4.85, 0.21 | 143.6 / 19.25 | 0.83, 1.27, 0.80 |
+| W1 | isl2048 | 336.1 / 24.83 | 98.9 / 5.12 | 3.40, 4.85, 0.22 | 274.4 / 19.49 | 1.22, 1.27, 0.79 |
+| W2 | c1 | 128.6 / 27.93 | 30.3 / 5.06 | 4.24, 5.51, 0.18 | 145.9 / 19.84 | 0.88, 1.41, 0.73 |
+| W2 | c4 | 311.4 / 31.58 | 94.1 / 6.22 | 3.31, 5.08, 0.21 | 410.3 / 26.89 | 0.76, 1.17, 0.89 |
+| W2 | c8 | 390.5 / 35.05 | 103.5 / 6.73 | 3.77, 5.21, 0.20 | 534.5 / 32.33 | 0.73, 1.08, 0.96 |
+| W2 | c16 | 630.1 / 40.01 | 165.0 / 7.61 | 3.82, 5.26, 0.20 | 993.9 / 40.51 | 0.63, 0.99, 1.07 |
+| W2 | c32 | 1139.9 / 47.72 | 193.0 / 8.94 | 5.90, 5.34, 0.19 | 1718.0 / 47.83 | 0.66, 1.00, 1.08 |
+| W3 | isl2048-osl32 | 1314.4 / 39.03 | 204.8 / 8.04 | 6.42, 4.85, 0.18 | 1748.3 / 40.79 | 0.75, 0.96, 1.20 |
+| W3 | isl128-osl512 | 203.4 / 36.63 | 51.8 / 6.69 | 3.93, 5.47, 0.18 | 268.1 / 33.44 | 0.76, 1.10, 0.92 |
+| W4 | osl256-std128 | 203.0 / 37.29 | 105.2 / 8.23 | 1.93, 4.53, 0.23 | 260.2 / 34.90 | 0.78, 1.07, 0.94 |
+| W5 | isl1024-osl256-c32 | 2222.4 / 47.70 | 305.5 / 9.86 | 7.28, 4.84, 0.20 | 3762.0 / 47.10 | 0.59, 1.01, 1.10 |
+| W6 | 1 / 2 / 2.5 / 3 req/s | 150.9 / 171.0 / 173.8 / 193.7, ITL 37.24 / 48.01 / 52.52 / 56.01 | 81.6 / 80.5 / 79.1 / 91.9, ITL 5.99 / 7.19 / 7.75 / 8.51 | TTFT 1.85-2.20, ITL 6.22-6.78, tok/s 0.85-0.95 | 178.5 / 273.8 / 401.9 / 693.8, ITL 34.61 / 61.51 / 68.51 / 72.28 | TTFT 0.28-0.85, ITL 0.77-1.08 |
 
-Qwen3-4B, W2 (ISL 512, OSL 128), output tokens/s: single process 76.6 / 292.0 / 527.0 / 848.0 / 1350.6, K = 1 82.5 / 309.3 /
-564.6 / 937.3 / 1550.5, K = 2 81.4 / 316.6 / 600.3 / 1098.0 / 1800.6 at c1 / c4 / c8 / c16 / c32 (Stage 11).
-`[Stage 10: the measurements of the multi-process server at K > 1 and their ratios to vLLM]`
+Against vLLM on two H200, ours at K = 2 has ITL 4.5-6.8x, TTFT 1.9-7.3x and 0.18-0.23x of its output throughput on W1-W5
+(our decode step at batch 1 is 22 ms against vLLM's 5 ms ITL). Against our K = 1, K = 2 lowers TTFT from c4 on (prefills of
+different requests run on different ranks) but is slower per token at low concurrency (ITL 1.23-1.41x at W1 and W2 c1:
+every step adds the expert exchanges, and both ranks run every step in lock step); at c16-c32 ITL is equal and throughput
+1.07-1.10x.
+
+**High concurrency and the batch cap**: with the 32-sequence cap per engine core, K = 2 looked 2x faster than K = 1 at c64
+and c128 (915 against 458 tok/s), because K = 1 queued every request above 32 (TTFT 9.0 s and 24.3 s). With a cap of 128
+(`--max-batch-size 128 --num-kv-blocks 1280`) the gain is **1.18x at c64 and 1.31x at c128**; the cap-128 K = 1 is the
+single-GPU reference at high concurrency:
+
+| W2hi (ISL 512, OSL 128) | K = 1, cap 128 | K = 2, cap 128 | K=2 / K=1 |
+|---|---|---|---|
+| c64: tok/s, TTFT / ITL (ms) | 737.8, 3063.0 / 63.14 | 869.0, 1772.5 / 60.10 | 1.18 |
+| c128: tok/s, TTFT / ITL (ms) | 969.3, 5161.3 / 91.96 | 1271.3, 2435.2 / 81.79 | 1.31 |
+
+**Scaling at c128** (output tok/s): K = 1 (cap 128) 969, K = 2 (cap 128) 1271, K = 4 1147, K = 8 1522; vLLM 5808 on one H200
+and 7769 on two (1.34x). K = 4 and K = 8 ran with the 32 cap, which does not bind at c128 (32 and 16 sequences per rank).
+The scaling is flat because every rank pays the expert exchanges of the whole group, with a host synchronization per MoE
+layer (the counts are copied to the host to size the dispatch), so the batch-1 decode step is 2-5 ms above K = 1's (19.4 /
+22.1 / 21.5 / 24.2 ms at K = 1 / 2 / 4 / 8), and the ranks run in lock step: the slowest rank sets every step, and a rank
+without work runs empty forwards that wait in the exchanges (at K = 2, 30 % of the decode rank-steps are empty). Our K = 8
+reaches 0.26x of vLLM's single GPU at c128.
+
+### Part 5: process architecture (Stages 11, 9, 10)
+
+Every Part 3 number above was measured through the multi-process server: the HTTP load balancer, K API servers, the DP
+coordinator and K engine cores (2K + 2 processes, section 3), with the coordinator's waves keeping the expert-parallel
+engine cores in lock step; the K = 1 column is the same architecture with one API server and one engine core. On W1-W5
+our K = 1 is within 0.89-1.03x of Stage 7's single-process server in ITL (W2 c32: 525 against 495 tok/s). For the dense
+Qwen3-4B (Stage 11, DP only, W2 ISL 512 / OSL 128), output tokens/s at c1 / c4 / c8 / c16 / c32: single process 76.6 /
+292.0 / 527.0 / 848.0 / 1350.6, K = 1 82.5 / 309.3 / 564.6 / 937.3 / 1550.5, K = 2 81.4 / 316.6 / 600.3 / 1098.0 / 1800.6
+(K = 1 is faster than the single process: tokenization and detokenization leave the engine's process).
+
+AIPerf ran with `--no-server-metrics --no-gpu-telemetry` from Stage 10 on (both servers; our server has no Prometheus
+endpoint, and the optional collectors were once reaped mid-run, failing a run); only request metrics are used. vLLM's
+Stage 7a W1-W5 runs were made with the collectors enabled.
 
 ## 6. Decisions and deviations
 
@@ -249,4 +297,9 @@ Qwen3-4B, W2 (ISL 512, OSL 128), output tokens/s: single process 76.6 / 292.0 / 
 - **Tolerances**: TOL is one power of two above the smallest admissible one in several classes (RMSNorm, RoPE with and
   without YaRN, `Qwen3Attention`, `Qwen3Attention+cache`, `Qwen3DecoderLayer`, `Qwen3ForCausalLM`, `Qwen3MoeSparseMoeBlock`),
   and the MoE decoder layer / model classes reuse the dense TOLs without their own derivation (`CLAUDE.md`).
+- **Flat multi-GPU scaling**: at c128, 969 / 1271 / 1147 / 1522 output tok/s at K = 1 / 2 / 4 / 8 (K = 1 and 2 with cap
+  128): the per-layer host synchronization of the expert exchange and the lock step of the ranks (section 5).
+- **Larger batch caps raise ITL**: with `--max-batch-size 128` a closed loop admits up to 84 sequences of 512 tokens in one
+  prefill (4.8 s at K = 1); every running sequence waits for it (ITL at c128 92 ms against 66 ms with cap 32), since there
+  is no chunked prefill.
 - Single node only; TP = 1; the weekly measurement uses one sequence (concurrency 1).
