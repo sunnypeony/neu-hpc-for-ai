@@ -1737,7 +1737,7 @@ Status values: Not started / In progress / PR opened / Merged.
 
 ## Stage 18 output (experiment, not to be merged: expert-parallel exchange without a host synchronization per layer)
 - Branch `final-stage-18-ep-nosync` from `final` at cd49df0 (Stage 17 merged), PR [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) to `final`; status: **closed without merging** (user
-  decision); the code stays on that branch, this section reaches `final` through branch `final-stage-18-record`. The stage table
+  decision); the code stays on that branch, this section reaches `final` through branch `final-stage-18-record`, PR [#53](https://github.com/sunnypeony/neu-hpc-for-ai/pull/53). The stage table
   is left for the merge. Session A's expert GEMM tiles (`moe_gate_up_kernel`, `moe_down_kernel`, `with_moe_tiles`) are not changed (only
   called). **Result: an experiment, not merged** (follow-up below): faster at 1-4 tokens per rank, ~2 ms slower per decode
   step at 8-16, and the cause (the upper-bound grid) cannot be removed without changing the grouped expert kernels
