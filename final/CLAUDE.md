@@ -343,8 +343,11 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   - K engine cores `server/dp_engine_core.py`, engine core e on GPU e (`CUDA_VISIBLE_DEVICES=e` set by the launcher): `server.Server`
     and the full mode's `server.Scheduler`; every token goes back to its API server as soon as it is emitted
   - Qwen3-30B-A3B with K > 1 (final Stage 9, Part 3): the engine cores are the DP + EP ranks: engine core e holds every
-    non-expert weight (embedding, attention, norms, routers, lm_head) and experts [e * 128 / K, (e + 1) * 128 / K) (vLLM's
-    linear placement; `model_lib.Ep`, `stack_experts(..., ep)`); NCCL from C++ through ctypes (no torch.distributed): rank 0
+    non-expert weight (embedding, attention, norms, routers, lm_head) and the contiguous expert range [ep_first_expert(e),
+    ep_first_expert(e + 1)) (any K from 1 to 8, final Stage 15: the first 128 mod K ranks hold one expert more, e.g. 43, 43,
+    42 at K = 3; for K dividing 128 vLLM's linear placement [e * 128 / K, (e + 1) * 128 / K); `kernels/moe_ep.cuh` /
+    `model_lib.ep_first_expert`, the same ranges for the weights (`model_lib.Ep`, `stack_experts(..., ep)`), the dispatch and
+    the combine); NCCL from C++ through ctypes (no torch.distributed): rank 0
     creates the unique id (`qwen3_ep_unique_id`), sends it to the coordinator, which publishes it on the `waves` PUB socket;
     every engine core calls `ncclCommInitRank` (`qwen3_ep_init`) before loading the model. K = 1 creates no communicator.
     MoE layers: `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`, through `Moe::ep_layer`): router / top-k / route / gather on the
