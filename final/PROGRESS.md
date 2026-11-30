@@ -1464,3 +1464,169 @@ Status values: Not started / In progress / PR opened / Merged.
   | Ratio ours / vLLM | 2.52 | 3.58 | 0.28 |
 
   Consistent with Stage 4's W1 isl2048 (TTFT 2.6x, ITL 3.6x)
+
+## Stage 17 output (Part 4 gap table; parallel MoE route kernel)
+- Branch `final-stage-17-route` from `final` at 4b02271, PR to `final`. The stage table is left for the merge. Session A's
+  decode-tile changes (linear and MoE expert kernels) are not touched: only the route step of `kernels/moe.cuh` and its call
+  in `kernels/moe_ep.cuh` change
+- Part 4 (the professor's latest instruction, recorded in CLAUDE.md): end-to-end latency within 3x of vLLM for any workload,
+  both Qwen3-4B and Qwen3-30B-A3B, multi-GPU at K = 2; the metric is AIPerf's request latency. P1 is decided (removed from the
+  pending list)
+- Step 1, gap table before this stage (existing AIPerf summaries, no new runs). Request latency ours / vLLM; **cells above 3x
+  are bold and marked ⚠**. The Qwen3-4B summaries of Stage 4 and vLLM's W1-W6 are not in this session's `build/aiperf/`
+  (other sessions' containers), so their average latency is derived as TTFT + (OSL - 1) x ITL from the PROGRESS.md tables
+  (on the 93 measured Qwen3-30B-A3B configurations the formula is within 0.8 % of AIPerf's request latency, mean 0.02 %);
+  p99 cannot be derived. W4's OSL is its mean, 256:
+
+  **Qwen3-4B, one H200 (Stage 4 ours, vLLM from Stage 0 / 3; avg request latency derived = TTFT + (OSL - 1) x ITL from the PROGRESS.md tables, p99 not available)**
+
+  | Workload | Configuration | OSL | Ours latency (ms) | vLLM latency (ms) | Ratio avg |
+  |---|---|---|---|---|---|
+  | W1 | isl128 | 128 | 1581 | 440 | **3.59** ⚠ |
+  | W1 | isl512 | 128 | 1605 | 448 | **3.58** ⚠ |
+  | W1 | isl2048 | 128 | 1681 | 478 | **3.52** ⚠ |
+  | W2 | c1 | 128 | 1593 | 445 | **3.58** ⚠ |
+  | W2 | c4 | 128 | 1749 | 477 | **3.67** ⚠ |
+  | W2 | c8 | 128 | 1961 | 526 | **3.73** ⚠ |
+  | W2 | c16 | 128 | 2416 | 601 | **4.02** ⚠ |
+  | W2 | c32 | 128 | 3096 | 777 | **3.98** ⚠ |
+  | W3 | isl2048-osl32 | 32 | 1164 | 365 | **3.18** ⚠ |
+  | W3 | isl128-osl512 | 512 | 7463 | 1889 | **3.95** ⚠ |
+  | W4 | osl256-std128 (OSL mean) | 256 | 3914 | 1028 | **3.81** ⚠ |
+  | W5 | isl1024-osl256-c32 | 256 | 6571 | 1682 | **3.91** ⚠ |
+  | W6 | 0.5 req/s | 128 | 1684 | 454 | **3.71** ⚠ |
+  | W6 | 1.0 req/s | 128 | 1737 | 460 | **3.78** ⚠ |
+  | W6 | 1.5 req/s | 128 | 1822 | 465 | **3.92** ⚠ |
+  | W6 | 2.0 req/s | 128 | 1887 | 471 | **4.01** ⚠ |
+  | weekly | 128K in / 256 out (YaRN) | 256 | 34096 | 12654 | 2.69 |
+  | single (Stage 14, measured) | 3072 in / 1024 out | 1024 | 13094 | 3679 | **3.56** ⚠ |
+
+  **Qwen3-30B-A3B, one H200 (Stage 7 ours single process; vLLM Stage 7a, W6 Stage 7); measured request latency**
+
+  | Workload | Configuration | Ours avg / p99 (ms) | vLLM avg / p99 (ms) | Ratio avg | Ratio p99 |
+  |---|---|---|---|---|---|
+  | W1 | isl128 | 2587 / 2679 | 492 / 498 | **5.26** ⚠ | **5.38** ⚠ |
+  | W1 | isl512 | 2660 / 2754 | 502 / 513 | **5.30** ⚠ | **5.37** ⚠ |
+  | W1 | isl2048 | 2794 / 2816 | 550 / 559 | **5.08** ⚠ | **5.04** ⚠ |
+  | W2 | c1 | 2609 / 2625 | 502 / 510 | **5.20** ⚠ | **5.15** ⚠ |
+  | W2 | c4 | 3796 / 3957 | 751 / 778 | **5.05** ⚠ | **5.08** ⚠ |
+  | W2 | c8 | 4683 / 4819 | 1125 / 1620 | **4.16** ⚠ | 2.97 |
+  | W2 | c16 | 6440 / 6659 | 1190 / 1223 | **5.41** ⚠ | **5.44** ⚠ |
+  | W2 | c32 | 8275 / 8399 | 1508 / 1620 | **5.49** ⚠ | **5.18** ⚠ |
+  | W3 | isl2048-osl32 | 3012 / 3030 | 490 / 512 | **6.14** ⚠ | **5.92** ⚠ |
+  | W3 | isl128-osl512 | 18544 / 19127 | 3650 / 3718 | **5.08** ⚠ | **5.14** ⚠ |
+  | W4 | osl256-std128 | 9231 / 16879 | 1930 / 3540 | **4.78** ⚠ | **4.77** ⚠ |
+  | W5 | isl1024-osl256-c32 | 17387 / 17512 | 3103 / 3273 | **5.60** ⚠ | **5.35** ⚠ |
+  | W6 | rate1 | 4853 / 7339 | 619 / 1001 | **7.84** ⚠ | **7.33** ⚠ |
+  | W6 | rate2 | 7090 / 9595 | 761 / 1255 | **9.32** ⚠ | **7.64** ⚠ |
+  | W6 | rate2.5 | 8283 / 10449 | 808 / 1316 | **10.26** ⚠ | **7.94** ⚠ |
+  | W6 | rate3 | 9398 / 11998 | 916 / 1465 | **10.26** ⚠ | **8.19** ⚠ |
+
+  **Qwen3-30B-A3B, K = 2 (Stage 10 ours through the load balancer; vLLM DP 2 + EP on two H200, Stage 7a / 10); measured request latency**
+
+  | Workload | Configuration | Ours avg / p99 (ms) | vLLM avg / p99 (ms) | Ratio avg | Ratio p99 |
+  |---|---|---|---|---|---|
+  | W1 | isl128 | 3139 / 3304 | 671 / 683 | **4.68** ⚠ | **4.83** ⚠ |
+  | W1 | isl512 | 3236 / 3310 | 674 / 692 | **4.80** ⚠ | **4.78** ⚠ |
+  | W1 | isl2048 | 3488 / 3570 | 749 / 756 | **4.66** ⚠ | **4.72** ⚠ |
+  | W2 | c1 | 3674 / 5448 | 673 / 684 | **5.46** ⚠ | **7.96** ⚠ |
+  | W2 | c4 | 4321 / 4464 | 884 / 962 | **4.89** ⚠ | **4.64** ⚠ |
+  | W2 | c8 | 4840 / 4997 | 958 / 1003 | **5.05** ⚠ | **4.98** ⚠ |
+  | W2 | c16 | 5711 / 5777 | 1131 / 1156 | **5.05** ⚠ | **5.00** ⚠ |
+  | W2 | c32 | 7198 / 7318 | 1328 / 1390 | **5.42** ⚠ | **5.26** ⚠ |
+  | W3 | isl2048-osl32 | 2523 / 2713 | 454 / 508 | **5.56** ⚠ | **5.34** ⚠ |
+  | W3 | isl128-osl512 | 18923 / 19521 | 3473 / 3539 | **5.45** ⚠ | **5.52** ⚠ |
+  | W4 | osl256-std128 | 9278 / 16900 | 2123 / 3973 | **4.37** ⚠ | **4.25** ⚠ |
+  | W5 | isl1024-osl256-c32 | 14385 / 14455 | 2819 / 3019 | **5.10** ⚠ | **4.79** ⚠ |
+  | W6 | rate1 | 4880 / 6566 | 841 / 1816 | **5.80** ⚠ | **3.62** ⚠ |
+  | W6 | rate2 | 6268 / 7827 | 993 / 1701 | **6.31** ⚠ | **4.60** ⚠ |
+  | W6 | rate2.5 | 6842 / 8632 | 1063 / 1902 | **6.44** ⚠ | **4.54** ⚠ |
+  | W6 | rate3 | 7306 / 8990 | 1173 / 2246 | **6.23** ⚠ | **4.00** ⚠ |
+
+  Every configuration is above 3x except the weekly 128K (2.69x) and one p99 cell (30B one-GPU W2 c8, 2.97x, against vLLM's
+  Stage 7a run with a TTFT tail). The latencies are dominated by the decode steps (128-1024 output tokens)
+- Step 2, `moe_route_kernel` (one CTA, 256 x 128 one-hot steps, REG 255 / STACK 2016 / SHARED 136224) replaced by three
+  kernels over chunks of `MOE_ROUTE_C` = 32 assignments, no atomics (`launch_moe_route<BM>`, used by `launch_qwen3_moe` and
+  the expert-parallel layer): `moe_count_kernel` (grid = chunks: each chunk's counts per expert into a chunk table, chunks x
+  128 int, new scratch at the end of `moe_ws_i32`), `moe_scan_kernel` (one CTA over the small chunk table in steps of 16
+  chunks: totals, offsets, counts, tile count, tile table in steps of 32 tiles, then each chunk's first row per expert in
+  place), `moe_scatter_kernel` (grid = chunks: row = the chunk's first row + rank within the chunk; pos, perm). Within an
+  expert the rows stay in assignment order, so the permutation is the same as before
+  - Resource usage (`cuobjdump -res-usage`): count REG 40 / **STACK 0** / SHARED 1536; scan REG 157 / **STACK 0** / SHARED
+    19968; scatter REG 104 / **STACK 0** / SHARED 17408. A scratch benchmark with only the route kernels compiles in 23 s
+  - Same permutation, scratch benchmark (not committed: Stage 6's kernel copied verbatim next to `launch_moe_route`, random
+    top-8 of 128 routing, Modal H200): pos, perm, counts, tile count and tile table **identical** in all 8 cases (1, 7, 32,
+    100, 512, 2047, 3000, 4096 tokens; BM 32, and 128 where `with_moe_tiles` picks it). Time (CUDA events, 200 back-to-back calls):
+
+    | Case | Assignments | BM | Stage 6 kernel (µs) | New (3 kernels, µs) | Speed-up |
+    |---|---|---|---|---|---|
+    | 30B decode, batch 1 | 8 | 32 | 64.4 | 9.0 | 7.2x |
+    | 30B decode, batch 32 | 256 | 32 | 64.5 | 13.0 | 5.0x |
+    | 30B prefill, 512 tokens | 4096 | 32 | 793.8 | 33.5 | 23.7x |
+    | 30B prefill, 4096 tokens | 32768 | 128 | 6273.4 | 202.0 | 31.1x |
+
+    In the model the Stage 6 kernel took 117 µs per layer at batch 4 (Stage 14's nsys), 48 layers per step
+- Step 3, correctness (Modal H200): `Qwen3MoeSparseMoeBlock` **18 / 18** (max abs error 2.56e+2, as Stage 6); EP module test K = 2
+  **18 / 18** (same errors); `Qwen3DecoderLayer` 15 / 15 and `Qwen3MoeDecoderLayer` **4 / 4**; `Qwen3ForCausalLM` 10 / 10 and
+  `Qwen3MoeForCausalLM` **4 / 4**; Qwen3-30B-A3B `full` phases ours + compare (HF references from the Volume): **D PASS**
+  (ours / HF bf16 1.456, as Stage 6 / 9), **E PASS** 7 / 7, **L PASS** (5 steps over 2, all accepted by the router rule: the same
+  steps as Stage 6); test H at K = 2 **PASS** (24 / 24 checks, 11 / 13 requests per engine core)
+- Step 4, Qwen3-30B-A3B W1-W6 with request latency (Modal H200, 2026-11-30; one H200: `modal_server_aiperf --mode full
+  --max-batch-size 32 --num-kv-blocks 1088`, as Stage 7; K = 2: `modal_dp_server --k 2`, same flags, as Stage 10; W6 at 1, 2,
+  2.5, 3 req/s; vLLM from Stage 7a / 7 / 10). Every configuration exit 0, 0 errors. "Before" is the Stage 7 / Stage 10 run
+  (kept locally in `*-before17/`); **cells above 3x bold and marked ⚠**:
+
+  **Qwen3-30B-A3B, one H200 (single-process `full`): request latency avg / p99 (ms), TTFT / ITL avg (ms)**
+
+  | Workload | Config | Ours Stage 17 latency | Before (Stage 7 / 10) | vLLM | Ratio avg | Ratio p99 | Before ratio avg | Ours TTFT / ITL | Before TTFT / ITL | Errors |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 1904 / 2015 | 2587 / 2679 | 492 / 498 | **3.87** ⚠ | **4.05** ⚠ | 5.26 | 55.7 / 14.55 | 67.5 / 19.84 | 0 |
+  | W1 | isl512 | 1918 / 1929 | 2660 / 2754 | 502 / 513 | **3.82** ⚠ | **3.76** ⚠ | 5.30 | 102.7 / 14.30 | 142.4 / 19.83 | 0 |
+  | W1 | isl2048 | 1972 / 2002 | 2794 / 2816 | 550 / 559 | **3.58** ⚠ | **3.58** ⚠ | 5.08 | 125.8 / 14.54 | 272.3 / 19.86 | 0 |
+  | W2 | c1 | 1927 / 1975 | 2609 / 2625 | 502 / 510 | **3.84** ⚠ | **3.87** ⚠ | 5.20 | 104.0 / 14.36 | 142.1 / 19.43 | 0 |
+  | W2 | c4 | 3000 / 3174 | 3796 / 3957 | 751 / 778 | **3.99** ⚠ | **4.08** ⚠ | 5.05 | 285.4 / 21.38 | 411.9 / 26.65 | 0 |
+  | W2 | c8 | 3733 / 3857 | 4683 / 4819 | 1125 / 1620 | **3.32** ⚠ | 2.38 | 4.16 | 272.9 / 27.25 | 542.1 / 32.62 | 0 |
+  | W2 | c16 | 5028 / 5219 | 6440 / 6659 | 1190 / 1223 | **4.22** ⚠ | **4.27** ⚠ | 5.41 | 451.3 / 36.04 | 1012.2 / 42.74 | 0 |
+  | W2 | c32 | 6247 / 6398 | 8275 / 8399 | 1508 / 1620 | **4.14** ⚠ | **3.95** ⚠ | 5.49 | 824.3 / 42.71 | 1952.9 / 49.79 | 0 |
+  | W3 | isl2048-osl32 | 1698 / 1738 | 3012 / 3030 | 490 / 512 | **3.46** ⚠ | **3.40** ⚠ | 6.14 | 741.3 / 30.89 | 1790.0 / 39.46 | 0 |
+  | W3 | isl128-osl512 | 14934 / 15273 | 18544 / 19127 | 3650 / 3718 | **4.09** ⚠ | **4.11** ⚠ | 5.08 | 198.3 / 28.84 | 278.1 / 35.74 | 0 |
+  | W4 | osl256-std128 | 7423 / 13566 | 9231 / 16879 | 1930 / 3540 | **3.85** ⚠ | **3.83** ⚠ | 4.78 | 171.0 / 29.74 | 271.7 / 36.72 | 0 |
+  | W5 | isl1024-osl256-c32 | 13451 / 13745 | 17387 / 17512 | 3103 / 3273 | **4.34** ⚠ | **4.20** ⚠ | 5.60 | 1563.3 / 46.63 | 3833.1 / 53.16 | 0 |
+  | W6 | rate1 | 3286 / 5099 | 4853 / 7339 | 619 / 1001 | **5.31** ⚠ | **5.09** ⚠ | 7.84 | 121.7 / 24.92 | 182.4 / 36.78 | 0 |
+  | W6 | rate2 | 4657 / 6582 | 7090 / 9595 | 761 / 1255 | **6.12** ⚠ | **5.24** ⚠ | 9.32 | 140.0 / 35.58 | 223.3 / 54.07 | 0 |
+  | W6 | rate2.5 | 5535 / 7521 | 8283 / 10449 | 808 / 1316 | **6.85** ⚠ | **5.72** ⚠ | 10.26 | 151.2 / 42.39 | 297.1 / 62.90 | 0 |
+  | W6 | rate3 | 6333 / 8108 | 9398 / 11998 | 916 / 1465 | **6.91** ⚠ | **5.53** ⚠ | 10.26 | 177.7 / 48.47 | 532.0 / 69.81 | 0 |
+  - decode step median (Stage 17): 1: 14.17, 2: 17.07, 4: 20.75, 8: 28.06, 16: 35.76, 32: 44.14
+  - decode step median (before): 1: 19.45, 2: 23.17, 4: 25.77, 8: 33.98, 16: 41.18, 32: 50.51
+
+  **Qwen3-30B-A3B, K = 2 (load balancer; vLLM DP 2 + EP): request latency avg / p99 (ms), TTFT / ITL avg (ms)**
+
+  | Workload | Config | Ours Stage 17 latency | Before (Stage 7 / 10) | vLLM | Ratio avg | Ratio p99 | Before ratio avg | Ours TTFT / ITL | Before TTFT / ITL | Errors |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 2585 / 2840 | 3139 / 3304 | 671 / 683 | **3.85** ⚠ | **4.16** ⚠ | 4.68 | 51.6 / 19.95 | 58.5 / 24.26 | 0 |
+  | W1 | isl512 | 2626 / 2768 | 3236 / 3310 | 674 / 692 | **3.90** ⚠ | **4.00** ⚠ | 4.80 | 79.1 / 20.06 | 119.7 / 24.54 | 0 |
+  | W1 | isl2048 | 2756 / 3092 | 3488 / 3570 | 749 / 756 | **3.68** ⚠ | **4.09** ⚠ | 4.66 | 183.8 / 20.26 | 336.1 / 24.83 | 0 |
+  | W2 | c1 | 2674 / 2971 | 3674 / 5448 | 673 / 684 | **3.97** ⚠ | **4.34** ⚠ | 5.46 | 82.7 / 20.41 | 128.6 / 27.93 | 0 |
+  | W2 | c4 | 3456 / 3538 | 4321 / 4464 | 884 / 962 | **3.91** ⚠ | **3.68** ⚠ | 4.89 | 200.7 / 25.64 | 311.4 / 31.58 | 0 |
+  | W2 | c8 | 4055 / 4132 | 4840 / 4997 | 958 / 1003 | **4.23** ⚠ | **4.12** ⚠ | 5.05 | 224.9 / 30.16 | 390.5 / 35.05 | 0 |
+  | W2 | c16 | 4660 / 4794 | 5711 / 5777 | 1131 / 1156 | **4.12** ⚠ | **4.15** ⚠ | 5.05 | 300.3 / 34.33 | 630.1 / 40.01 | 0 |
+  | W2 | c32 | 5757 / 5986 | 7198 / 7318 | 1328 / 1390 | **4.34** ⚠ | **4.31** ⚠ | 5.42 | 475.7 / 41.60 | 1139.9 / 47.72 | 0 |
+  | W3 | isl2048-osl32 | 1528 / 1597 | 2523 / 2713 | 454 / 508 | **3.37** ⚠ | **3.14** ⚠ | 5.56 | 596.4 / 30.08 | 1314.4 / 39.03 | 0 |
+  | W3 | isl128-osl512 | 15595 / 15740 | 18923 / 19521 | 3473 / 3539 | **4.49** ⚠ | **4.45** ⚠ | 5.45 | 148.0 / 30.23 | 203.4 / 36.63 | 0 |
+  | W4 | osl256-std128 | 7649 / 14005 | 9278 / 16900 | 2123 / 3973 | **3.60** ⚠ | **3.52** ⚠ | 4.37 | 127.9 / 30.94 | 203.0 / 37.29 | 0 |
+  | W5 | isl1024-osl256-c32 | 11744 / 12019 | 14385 / 14455 | 2819 / 3019 | **4.17** ⚠ | **3.98** ⚠ | 5.10 | 890.4 / 42.57 | 2222.4 / 47.70 | 0 |
+  | W6 | rate1 | 3738 / 4936 | 4880 / 6566 | 841 / 1816 | **4.44** ⚠ | 2.72 | 5.80 | 96.8 / 28.68 | 150.9 / 37.24 | 0 |
+  | W6 | rate2 | 4669 / 5934 | 6268 / 7827 | 993 / 1701 | **4.70** ⚠ | **3.49** ⚠ | 6.31 | 105.5 / 35.94 | 171.0 / 48.01 | 0 |
+  | W6 | rate2.5 | 5246 / 6366 | 6842 / 8632 | 1063 / 1902 | **4.94** ⚠ | **3.35** ⚠ | 6.44 | 116.3 / 40.40 | 173.8 / 52.52 | 0 |
+  | W6 | rate3 | 5590 / 7082 | 7306 / 8990 | 1173 / 2246 | **4.76** ⚠ | **3.15** ⚠ | 6.23 | 124.2 / 43.04 | 193.7 / 56.01 | 0 |
+  - decode step median (Stage 17): 1: 16.57, 2: 21.58, 4: 25.88, 8: 30.41, 16: 37.56
+  - decode step median (before): 1: 22.08, 2: 27.26, 4: 31.54, 8: 36.04, 16: 43.32
+
+  - The batch-1 decode step falls by 5.3 ms (19.45 to 14.17 ms one GPU, 22.08 to 16.57 ms per rank at K = 2): the route
+    kernel's 48 x (117 - ~9) µs. TTFT falls most where prefills are long (W5 one GPU 3833 to 1563 ms, W3 isl2048 1790 to
+    741 ms): the Stage 6 kernel took 0.79 ms per layer at 512 tokens and 6.3 ms at 4096
+  - **Part 4 is still not met**: request latency 3.3-4.3x of vLLM on W1-W5 at one GPU (was 4.2-6.1x) and 3.4-4.5x at K = 2
+    (was 4.4-5.6x); W6 5.3-6.9x at one GPU (was 7.8-10.3x), 4.4-4.9x at K = 2 (was 5.8-6.4x). Only two p99 cells are below
+    3x (one GPU W2 c8 2.38 against vLLM's tail run; K = 2 W6 rate 1, 2.72). The remaining gap is the decode step (14.2 ms at
+    batch 1 against vLLM's 3.7 ms ITL; session A's decode tiles) and, for W6, the whole-prefill stalls (no chunked prefill)
+- Qwen3-4B was not rerun (no change to its code path in this stage)
