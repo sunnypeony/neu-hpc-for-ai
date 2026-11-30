@@ -1466,7 +1466,7 @@ Status values: Not started / In progress / PR opened / Merged.
   Consistent with Stage 4's W1 isl2048 (TTFT 2.6x, ITL 3.6x)
 
 ## Stage 17 output (Part 4 gap table; parallel MoE route kernel)
-- Branch `final-stage-17-route` from `final` at 4b02271, PR to `final`. The stage table is left for the merge. Session A's
+- Branch `final-stage-17-route` from `final` at 4b02271, PR [#49](https://github.com/sunnypeony/neu-hpc-for-ai/pull/49) to `final`; status: PR opened. The stage table is left for the merge. Session A's
   decode-tile changes (linear and MoE expert kernels) are not touched: only the route step of `kernels/moe.cuh` and its call
   in `kernels/moe_ep.cuh` change
 - Part 4 (the professor's latest instruction, recorded in CLAUDE.md): end-to-end latency within 3x of vLLM for any workload,
