@@ -1,7 +1,7 @@
 """Run the expert-parallel Qwen3MoeSparseMoeBlock (kernels/moe_ep.cuh, final Stage 9) on every Qwen3MoeSparseMoeBlock test
 case of the MoE database (tests/generate_moe_test.py) with K ranks, one process per GPU: the tokens of each case are split
 over the ranks unevenly (split below; every other case gives the last rank no tokens), each rank holds its slice of the
-experts (rank r: experts [r * E / K, (r + 1) * E / K)) and computes the outputs of its own tokens with the NCCL exchanges;
+experts (rank r: experts [model_lib.ep_first_expert(r), ep_first_expert(r + 1)), ranges differing by at most one) and computes the outputs of its own tokens with the NCCL exchanges;
 rank 0 gathers the outputs (through files in the exchange directory) and compares them with HF's expected outputs with
 tests/run_moe.py's TOL. Rank 0 creates the NCCL id and writes it to the exchange directory.
 
@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from schema import db
+from server.model_lib import ep_first_expert
 from tests.runner import load_sorted, run_tests
 
 TOL = 2.0 ** -3  # tests/run_moe.py TOL (the same comparison, derivation there)
@@ -69,13 +70,13 @@ def run_rank(case_id, module_args, weights, x):
     inter = module_args["moe_intermediate_size"]
     experts = module_args["num_experts"]
     top_k = module_args["num_experts_per_tok"]
-    local = experts // ranks
+    first = ep_first_expert(experts, ranks, rank)
     x = x.reshape(-1, hidden)
     counts = split(x.shape[0], case_id)
     start = sum(counts[:rank])
     mine = x[start:start + counts[rank]].cuda().contiguous()
     tokens = mine.shape[0]
-    slice_ = slice(rank * local, (rank + 1) * local)
+    slice_ = slice(first, ep_first_expert(experts, ranks, rank + 1))
     router = weights["gate.weight"].cuda()
     gate_up = weights["experts.gate_up_proj"][slice_].contiguous().cuda()
     down = weights["experts.down_proj"][slice_].contiguous().cuda()

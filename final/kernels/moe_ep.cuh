@@ -1,6 +1,7 @@
-// Expert-parallel Qwen3MoeSparseMoeBlock (final Stage 9, Part 3): ep_size ranks, one GPU each, rank r holds experts
-// [r * E / K, (r + 1) * E / K) (vLLM's linear placement) and all other weights. Per MoE layer, on every rank (also with
-// 0 tokens, which only takes part in the exchanges):
+// Expert-parallel Qwen3MoeSparseMoeBlock (final Stage 9, Part 3): ep_size ranks, one GPU each, rank r holds the experts
+// [ep_first_expert(r), ep_first_expert(r + 1)) (contiguous ranges whose sizes differ by at most one, final Stage 15; for K
+// dividing E this is [r * E / K, (r + 1) * E / K), vLLM's linear placement) and all other weights. Per MoE layer, on every
+// rank (also with 0 tokens, which only takes part in the exchanges):
 //   1. router, top-k and the route step on the rank's own tokens (moe.cuh kernels); the route step orders the (token,
 //      slot) assignments by expert, which also groups them by destination rank (contiguous expert ranges), and counts
 //      them per expert; the gather copies the rows in that order;
@@ -23,11 +24,17 @@
 
 #include "moe.cuh"
 
-// Exchange buffers for up to rows received rows: ep_i32: received counts (K * E / K = E), the tile table (3 x
+// The first expert of rank r of ranks: the first E % K ranks hold ceil(E / K) experts, the others floor(E / K) (for
+// E = 128, K = 3: 43, 43, 42). The same ranges serve the weight slicing (model_lib.Ep.experts), the dispatch and the combine.
+inline int ep_first_expert(int experts, int ranks, int r) {
+    return r * (experts / ranks) + (r < experts % ranks ? r : experts % ranks);
+}
+
+// Exchange buffers for up to rows received rows: ep_i32: received counts (K x this rank's experts <= 2 E), the tile table (3 x
 // moe_max_tiles<32>(rows, E)) and the tile count; ep_bf16: received inputs (rows, hidden), h (rows, inter), outputs
 // (rows, hidden).
 inline long long moe_ep_i32(long long rows, int num_experts) {
-    return num_experts + 3LL * moe_max_tiles<32>(rows, num_experts) + 1;
+    return 2LL * num_experts + 3LL * moe_max_tiles<32>(rows, num_experts) + 1;
 }
 
 inline long long moe_ep_bf16(long long rows, int hidden, int inter) {
@@ -53,20 +60,21 @@ inline void ep_exchange(const T* send_buf, const std::vector<long long>& send, T
 }
 
 // x, out: (tokens, hidden) (tokens may be 0); router_w (E, hidden); gate_up_w / down_w: this rank's expert slices
-// (E / K, 2 * inter, hidden) / (E / K, hidden, inter).
+// (local, 2 * inter, hidden) / (local, hidden, inter), local = its number of experts (ep_first_expert).
 inline void launch_qwen3_moe_ep(const bf16* x, const bf16* router_w, const bf16* gate_up_w, const bf16* down_w, bf16* out,
                                 int tokens, int hidden, const Moe& moe) {
     int experts = moe.num_experts;
     int top_k = moe.top_k;
     int ranks = moe.ep_size;
-    int local = experts / ranks;
+    int first = ep_first_expert(experts, ranks, moe.ep_rank);
+    int local = ep_first_expert(experts, ranks, moe.ep_rank + 1) - first;
     int inter = moe.inter;
     ncclComm_t comm = (ncclComm_t)moe.ep_comm;
     long long assignments = (long long)tokens * top_k;
     MoeScratch w = moe_scratch(moe, tokens, hidden);
     int* recv_counts = moe.ep_i32;
     int max_tiles = moe_max_tiles<32>(moe.ep_rows, experts);
-    int* tile_expert = recv_counts + experts;
+    int* tile_expert = recv_counts + 2 * experts;
     int* tile_row = tile_expert + max_tiles;
     int* tile_end = tile_row + max_tiles;
     int* num_tiles = tile_end + max_tiles;
@@ -86,18 +94,25 @@ inline void launch_qwen3_moe_ep(const bf16* x, const bf16* router_w, const bf16*
         cudaMemsetAsync(w.counts, 0, experts * sizeof(int));
     }
 
-    // 2. counts: local experts' counts of every peer.
+    // 2. counts: each peer gets the counts of its own experts (its range of w.counts, consecutive ranges), each rank
+    // receives local counts from every peer (theirs[p * local + j]: peer p's rows for local expert j).
+    std::vector<long long> peer_experts(ranks);
+    for (int p = 0; p < ranks; p++) {
+        peer_experts[p] = ep_first_expert(experts, ranks, p + 1) - ep_first_expert(experts, ranks, p);
+    }
     std::vector<long long> per_peer(ranks, local);
-    ep_exchange(w.counts, per_peer, recv_counts, per_peer, 1, ncclInt32, comm);
+    ep_exchange(w.counts, peer_experts, recv_counts, per_peer, 1, ncclInt32, comm);
     std::vector<int> mine(experts);
-    std::vector<int> theirs(experts);
+    std::vector<int> theirs(ranks * local);
     cudaMemcpy(mine.data(), w.counts, experts * sizeof(int), cudaMemcpyDeviceToHost);
-    cudaMemcpy(theirs.data(), recv_counts, experts * sizeof(int), cudaMemcpyDeviceToHost);
+    cudaMemcpy(theirs.data(), recv_counts, ranks * local * sizeof(int), cudaMemcpyDeviceToHost);
     std::vector<long long> send(ranks, 0);
     std::vector<long long> recv(ranks, 0);
     for (int p = 0; p < ranks; p++) {
+        for (int e = ep_first_expert(experts, ranks, p); e < ep_first_expert(experts, ranks, p + 1); e++) {
+            send[p] += mine[e];
+        }
         for (int j = 0; j < local; j++) {
-            send[p] += mine[p * local + j];
             recv[p] += theirs[p * local + j];
         }
     }

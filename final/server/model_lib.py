@@ -116,9 +116,15 @@ def stack_experts(w, args, ep=None):
                 del w[name]
 
 
+def ep_first_expert(experts, ranks, r):
+    """The first expert of rank r (kernels/moe_ep.cuh ep_first_expert): contiguous ranges whose sizes differ by at most one,
+    the first experts % ranks ranks holding one more (final Stage 15; 128 experts at K = 3: 43, 43, 42)."""
+    return r * (experts // ranks) + min(r, experts % ranks)
+
+
 class Ep:
     """Expert parallelism of one rank (final Stage 9): the NCCL communicator (ep_init) of size ranks; rank r holds experts
-    [r * num_experts / size, (r + 1) * num_experts / size). tokens: the largest token count of the current forward over
+    [ep_first_expert(r), ep_first_expert(r + 1)) (any size 1-8, final Stage 15). tokens: the largest token count of the current forward over
     the ranks (set by the engine core's wave loop), which sizes the exchange buffers (size * tokens * top_k rows)."""
 
     def __init__(self, comm, size, rank):
@@ -128,8 +134,8 @@ class Ep:
         self.tokens = 0
 
     def experts(self, args):
-        local = args["num_experts"] // self.size
-        return range(self.rank * local, (self.rank + 1) * local)
+        return range(ep_first_expert(args["num_experts"], self.size, self.rank),
+                     ep_first_expert(args["num_experts"], self.size, self.rank + 1))
 
 
 def ep_unique_id(lib):
