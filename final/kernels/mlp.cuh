@@ -41,8 +41,9 @@ __tile_global__ void gate_up_silu_kernel(const bf16* __restrict__ x, const bf16*
     h_view.store_masked(ct::element_cast<bf16>(silu * up), bm, bn);
 }
 
-// gate_up_silu_kernel configurations for m rows. ALIGN16 (Stage 3c): m <= 127: 32 x 16 x 64 (2.3-6.0x faster than the
-// BM <= 16 tiles at m = 1-16, which emit no tensor instructions), m >= 128: 128 x 128 x 64. Otherwise the Stage 3 tiles
+// gate_up_silu_kernel configurations for m rows. ALIGN16: m <= 127: 32 x 32 x 128 (final Stage 16 decode sweep: 1.4-1.7x
+// faster than Stage 3c's 32 x 16 x 64 at m = 1-32, outputs bitwise equal; Stage 3c: BM <= 16 emits no tensor
+// instructions), m >= 128: 128 x 128 x 64. Otherwise the Stage 3 tiles
 // (the two accumulators spill at 4 x 16 and 8 x 16, so 3 <= m <= 16 uses 16 x 16): m = 1: 1 x 16 x 64; m = 2: 2 x 16 x 64; 3 <= m <= 16: 16 x 16 x 64; 17 <= m <= 127: 32 x 16 x 64; m >= 128:
 // 128 x 128 x 64. STACK 0 except 128 x 128 x 64 (512 bytes per thread; known limitation, kept because E5 measured it
 // 2.26x faster than the 32 x 64 x 64 tile on P4K).
@@ -50,7 +51,7 @@ template <bool ALIGN16, typename Launch>
 inline void with_gate_up_tiles(int m, Launch&& launch) {
     if constexpr (ALIGN16) {
         if (m < LINEAR_LARGE_M) {
-            launch(LinearTiles<32, 16, LINEAR_BK>{});
+            launch(LinearTiles<32, 32, 128>{});
         } else {
             launch(LinearTiles<128, 128, LINEAR_BK>{});
         }
