@@ -20,16 +20,28 @@ Status values: Not started / In progress / PR opened / Merged.
 | 3 | final-stage-3-linear | Linear kernels (C4, C5) | [#35](https://github.com/sunnypeony/neu-hpc-for-ai/pull/35) | Merged |
 | 3b | final-stage-3b-loads | TMA loads in the linear kernels (`assume_divisible`) | [#36](https://github.com/sunnypeony/neu-hpc-for-ai/pull/36) | Merged |
 | 3c | final-stage-3c-decode-tiles | Decode tiles with tensor cores (32 x 16 x 64 for m <= 32) | [#37](https://github.com/sunnypeony/neu-hpc-for-ai/pull/37) | Merged |
-| 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | [#38](https://github.com/sunnypeony/neu-hpc-for-ai/pull/38) | PR opened |
-| 5 |  | Part 0 check on every workload (10x) |  | Not started |
-| 6 |  | MoE module |  | Not started |
-| 7 |  | MoE model and server (single H200) |  | Not started |
-| 8 |  | All-to-all mock (Part 2) |  | Not started |
-| 9 |  | DP + EP (Part 3) |  | Not started |
-| 10 |  | Multi-GPU measurements (Part 3) |  | Not started |
-| 11 |  | vLLM process architecture (Part 5) |  | Not started |
-| 12 |  | Part 4 optimization (3x) |  | Not started |
-| 13 |  | Documentation and submission |  | Not started |
+| 4 | final-stage-4-split-kv | Split-KV decode attention (C7, C3) | [#38](https://github.com/sunnypeony/neu-hpc-for-ai/pull/38) | Merged |
+| 5 |  | Part 0 check on every workload (10x) |  | Done (covered by the Stage 3c and 4 measurements) |
+| 6 | final-stage-6-moe | Qwen3-30B-A3B on one GPU (Part 1): MoE module, model and server correctness | [#41](https://github.com/sunnypeony/neu-hpc-for-ai/pull/41) | Merged |
+| 7a | final-stage-7a-vllm-moe | vLLM baselines for Qwen3-30B-A3B (one and two H200) | [#42](https://github.com/sunnypeony/neu-hpc-for-ai/pull/42) | Merged |
+| 7 | final-stage-7-moe-aiperf | AIPerf for Part 1 (our Qwen3-30B-A3B server vs vLLM, one H200) | [#43](https://github.com/sunnypeony/neu-hpc-for-ai/pull/43) | Merged |
+| 8 | final-stage-8-a2a-mock | All-to-all mock (Part 2) | [#39](https://github.com/sunnypeony/neu-hpc-for-ai/pull/39) | Merged |
+| 9 | final-stage-9-dp-ep | DP + EP of Qwen3-30B-A3B over K GPUs (Part 3) | [#44](https://github.com/sunnypeony/neu-hpc-for-ai/pull/44) | Merged |
+| 10 |  | Multi-GPU measurements (Part 3, Part 5) |  | In progress (session B) |
+| 11 | final-stage-11-process-arch | vLLM process architecture (Part 5), dense DP | [#40](https://github.com/sunnypeony/neu-hpc-for-ai/pull/40) | Merged |
+| 12 |  | Part 4 optimization (3x) |  | Not started (Part 4 not met; README section 7) |
+| 13 | final-stage-13-docs | Documentation and submission preparation (README, CLAUDE.md TOL convention, this table) | PR_LINK | PR opened |
+
+## Pending decisions (open at Stage 13) and what was done in their absence
+- P1 (whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations): Part 4 was not attempted; the
+  ratios are reported for both models (README section 5), and Part 4 is not met for either
+- P2 (whether "without using PyTorch" forbids importing torch in the server at run time): the server imports torch for
+  tensor allocation, host / device copies, argmax of the logits and loading the safetensors; every model computation runs in
+  our CUDA Tile kernels through ctypes (`server/model_lib.py`). Not changed
+- P6 (whether profiling scripts, nsys / ncu, are an allowed exception to "no extra infrastructure"): the profiling and
+  experiment harnesses stayed uncommitted (`tmp_analysis/`, gitignored); their results are recorded in this file
+- P7 (the submission format): not decided; the `final/` folder and the commit of the `final` branch are the deliverable as
+  prepared
 
 ## Stage 0 output
 - Branches: `final` created from `origin/week_07` (`5cb2fce`) and pushed without new commits; `final-stage-0-setup` from `final`
