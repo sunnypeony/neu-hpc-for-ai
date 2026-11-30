@@ -15,7 +15,9 @@ AIPerf against vLLM on the same GPU:
   as in `docs/assignment/` figure 1.
 - Part 3: data parallelism + expert parallelism of Qwen3-30B-A3B over K H200 GPUs (K = 1..8); AIPerf vs
   vLLM on two H200 and vs our single H200.
-- Part 4: TTFT and ITL within 3x of vLLM for any workload.
+- Part 4: end-to-end latency within 3x of vLLM for any workload (the professor's latest instruction, final Stage 17): the
+  metric is AIPerf's request latency (avg and p99), ours / vLLM, for both Qwen/Qwen3-4B and Qwen/Qwen3-30B-A3B, single
+  GPU and at K = 2 (vLLM DP 2 + EP on two H200). Pending decision P1 is decided accordingly.
 - Part 5: vLLM V1 multi-process architecture for one node with K GPUs, TP = 1, DP = EP = K: K API servers,
   K engine cores, a DP coordinator, and an HTTP load balancer across the API servers
   (`docs/assignment/` figure 2).
@@ -411,7 +413,6 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 ## Pending decisions
 These are not decided. When a stage depends on one, stop and raise it in the handoff report; do not
 choose a side.
-- P1: whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations.
 - P2: whether "without using PyTorch" forbids importing torch in the server at run time (test generation
   and HF references use PyTorch either way).
 - P6: whether profiling scripts (nsys / ncu) are an allowed exception to "no extra infrastructure".

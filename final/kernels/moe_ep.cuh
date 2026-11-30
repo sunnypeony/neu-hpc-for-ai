@@ -86,8 +86,8 @@ inline void launch_qwen3_moe_ep(const bf16* x, const bf16* router_w, const bf16*
         launch_linear(x, router_w, w.logits, tokens, experts, hidden);
         moe_topk_kernel<MOE_MAX_EXPERTS><<<(tokens + MOE_TOPK_BR - 1) / MOE_TOPK_BR, 1>>>(w.logits, w.ids, w.weights, tokens,
                                                                                         experts, top_k, moe.norm_topk);
-        moe_route_kernel<MOE_MAX_EXPERTS, 32><<<1, 1>>>(w.ids, w.pos, w.perm, w.tile_expert, w.tile_row, w.tile_end,
-                                                       w.num_tiles, w.counts, assignments, top_k, experts);
+        launch_moe_route<32>(w.ids, w.pos, w.perm, w.tile_expert, w.tile_row, w.tile_end, w.num_tiles, w.counts,
+                             w.chunk_table, assignments, top_k, experts);
         moe_gather_kernel<<<dim3(assignments, (hidden + MOE_ROW_BD - 1) / MOE_ROW_BD), 1>>>(x, w.perm, w.xp, tokens,
                                                                                             assignments, hidden);
     } else {
