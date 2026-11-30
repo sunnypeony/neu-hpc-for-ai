@@ -1632,7 +1632,7 @@ Status values: Not started / In progress / PR opened / Merged.
 - Qwen3-4B was not rerun (no change to its code path in this stage)
 
 ## Stage 18 output (expert-parallel exchange without a host synchronization per layer)
-- Branch `final-stage-18-ep-nosync` from `final` at cd49df0 (Stage 17 merged), PR to `final`. The stage table is left for the
+- Branch `final-stage-18-ep-nosync` from `final` at cd49df0 (Stage 17 merged), PR [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) to `final`; status: PR opened. The stage table is left for the
   merge. Session A's expert GEMM tiles (`moe_gate_up_kernel`, `moe_down_kernel`, `with_moe_tiles`) are not changed (only
   called). Stage 17's test H count is corrected above (23 checks, not 24)
 - Step 1, `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`): the two `cudaMemcpy` of the counts to the host and the four copies of
