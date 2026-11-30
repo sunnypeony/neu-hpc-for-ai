@@ -37,6 +37,7 @@ from server import model_lib
 from server.server import Scheduler, Sequence, Server, checkpoint_dir, until_eos
 from server.test_inputs import MAX_NEW_TOKENS, NEAR_TIE, boundary_prompts, compare_generation, hf_model, test_prompts
 from tests.attention_inputs import position_ids_for
+from tests.moe_inputs import near_ties
 from tests.runner import worst_ratio
 
 TEST_KV_BLOCKS = 64
@@ -123,8 +124,79 @@ def full_hf(dtype, ours):
     return result
 
 
+def router_sets(logits, top_k):
+    """The top_k experts of every row of router logits (rows, experts), lowest expert first among equal logits (as
+    moe_topk_kernel: softmax is monotonic, max_element takes the lowest index)."""
+    order = torch.sort(-logits.float(), dim=-1, stable=True).indices
+    return [sorted(row[:top_k].tolist()) for row in order]
+
+
+def router_logits(over, ours):
+    """Router logits of every MoE layer at the positions of the L steps over the limit (over: {request: [steps]}), for
+    ours (one baseline forward over prompt + our tokens, model_lib.forward router_record), HF fp32 and HF bf16 (hooks on
+    every layer's router); the three models run one after another. Returns {name: {request: (layers, tokens, experts)}}."""
+    config = json.loads((directory / "config.json").read_text())
+    result = {"ours": {}, "fp32": {}, "bf16": {}}
+    server = Server(lib_path, model_name, rope_scaling=rope_scaling)
+    for k in over:
+        ids = torch.tensor([ours["prompt_ids"][k] + ours["tokens"][k]])
+        record = torch.empty(config["num_hidden_layers"], ids.shape[1], config["num_experts"], dtype=torch.bfloat16,
+                             device="cuda")
+        model_lib.forward(server.lib, server.config, server.weights, ids.cuda(), torch.arange(ids.shape[1])[None].cuda(),
+                          torch.ones_like(ids).cuda(), record)
+        result["ours"][k] = record.float().cpu()
+    del server
+    free_gpu("this implementation (router logits)")
+    for name, dtype in (("fp32", torch.float32), ("bf16", torch.bfloat16)):
+        model = hf_model(directory, dtype, rope_scaling)
+        for k in over:
+            logits = []
+            hooks = [layer.mlp.gate.register_forward_hook(lambda m, a, o: logits.append(o[0].float().cpu()))
+                     for layer in model.model.layers if hasattr(layer.mlp, "gate")]
+            with torch.no_grad():
+                model(input_ids=torch.tensor([ours["prompt_ids"][k] + ours["tokens"][k]]).cuda(), use_cache=False)
+            for hook in hooks:
+                hook.remove()
+            result[name][k] = torch.stack(logits)
+        del model
+        free_gpu(f"HF {dtype} (router logits)")
+    return result
+
+
+def moe_accepted(over, ours):
+    """MoE models (final Stage 6 decision): an L step over the limit is accepted when, at its position, some layer has a
+    router near tie in our logits (top_k-th and (top_k + 1)-th within tests/moe_inputs.py's 2-ulp margin) and our selected
+    experts there differ from HF fp32's. Prints, per step, every layer with a near tie or a difference between the three
+    expert sets (the top_k-th / (top_k + 1)-th logits and the sets of ours, HF bf16, HF fp32). Returns {(request, step):
+    accepted}."""
+    top_k = json.loads((directory / "config.json").read_text())["num_experts_per_tok"]
+    logits = router_logits(over, ours)
+    accepted = {}
+    for k, steps in over.items():
+        for t in steps:
+            position = len(ours["prompt_ids"][k]) - 1 + t
+            print(f"L request {k} step {t} (position {position}): router per layer")
+            layers = []
+            for layer in range(logits["ours"][k].shape[0]):
+                rows = {name: logits[name][k][layer, position][None] for name in ("ours", "bf16", "fp32")}
+                sets = {name: router_sets(row, top_k)[0] for name, row in rows.items()}
+                tie = bool(near_ties(rows["ours"], top_k)[0])
+                if tie and sets["ours"] != sets["fp32"]:
+                    layers.append(layer)
+                if tie or len({tuple(s) for s in sets.values()}) > 1:
+                    edges = {name: row[0].sort(descending=True).values[top_k - 1:top_k + 1].tolist()
+                             for name, row in rows.items()}
+                    print(f"  layer {layer}: near tie (ours) {tie}; " + "; ".join(
+                        f"{name} {top_k}th / {top_k + 1}th {edges[name][0]:.4f} / {edges[name][1]:.4f} experts {sets[name]}"
+                        for name in ("ours", "bf16", "fp32")))
+            accepted[(k, t)] = bool(layers)
+            print(f"  {'accepted' if layers else 'not accepted'}: layers with a near tie and ours != HF fp32: {layers}")
+    return accepted
+
+
 def full_compare(ours, bf16, fp32):
-    """Mode full: D, E and L from the three phase results; exits with the test result."""
+    """Mode full: D, E and L from the three phase results; exits with the test result. MoE models: L steps over the limit
+    go through moe_accepted."""
     valid = attention_mask != 0
     ours_vs_fp32 = worst_ratio(ours["logits"][valid], fp32["logits"][valid]).item()
     bf16_vs_fp32 = worst_ratio(bf16["logits"][valid], fp32["logits"][valid]).item()
@@ -132,8 +204,8 @@ def full_compare(ours, bf16, fp32):
     print(f"D logits: worst ratio ours vs fp32 {ours_vs_fp32:.4e}, HF bf16 vs fp32 {bf16_vs_fp32:.4e}, "
           f"ours / HF bf16 = {ours_vs_fp32 / bf16_vs_fp32:.3f}  {'PASS' if d_ok else 'FAIL'} (limit 2)")
     e_ok = True
-    l_ok = True
     worst = (0.0, None, None)
+    over = {}
     for k, (max_tokens, prompt_ids, tokens, step_logits, (hf, hf_logits), bf16_steps, fp32_steps) in enumerate(zip(
             [m for _, m in full_requests], ours["prompt_ids"], ours["tokens"], ours["step_logits"], bf16["generate"],
             bf16["steps"], fp32["steps"])):
@@ -146,9 +218,16 @@ def full_compare(ours, bf16, fp32):
             print(f"  first divergence at step {step}: HF top1 - top2 logit = {gap:.4f} (near tie at most {NEAR_TIE})")
         for t, logits in enumerate(step_logits):
             ratio = (logits - fp32_steps[t]).abs().max().item() / (bf16_steps[t] - fp32_steps[t]).abs().max().item()
-            l_ok = l_ok and ratio <= 2
+            if ratio > 2:
+                over.setdefault(k, []).append(t)
+                print(f"L request {k} step {t}: ratio {ratio:.3f} over the limit 2")
             worst = max(worst, (ratio, k, t))
-    print(f"L worst: request {worst[1]} step {worst[2]}: ratio {worst[0]:.3f} (limit 2)  {'PASS' if l_ok else 'FAIL'}")
+    moe = json.loads((directory / "config.json").read_text()).get("num_experts")
+    accepted = moe_accepted(over, ours) if over and moe else {}
+    l_ok = all(accepted.get((k, t), False) for k, steps in over.items() for t in steps)
+    print(f"L worst: request {worst[1]} step {worst[2]}: ratio {worst[0]:.3f} (limit 2); steps over the limit "
+          f"{sum(len(s) for s in over.values())}, accepted by the MoE router rule {sum(accepted.values())}  "
+          f"{'PASS' if l_ok else 'FAIL'}")
     print(f"{model_name} ({mode}): D {'PASS' if d_ok else 'FAIL'}, E {'PASS' if e_ok else 'FAIL'}, L {'PASS' if l_ok else 'FAIL'}")
     sys.exit(0 if d_ok and e_ok and l_ok else 1)
 

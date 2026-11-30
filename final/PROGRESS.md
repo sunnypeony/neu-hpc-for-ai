@@ -888,13 +888,31 @@ Status values: Not started / In progress / PR opened / Merged.
   HF bf16 57.0 GiB, HF fp32 113.9 GiB):
   - **D PASS**: ours vs fp32 1.299, HF bf16 vs fp32 0.892, ratio 1.456 (limit 2)
   - **E PASS** 7 / 7: requests 2-6 identical; requests 0 and 1 near ties at step 7 (gaps 0.25, 0.125)
-  - **L FAIL**: request 6 (110-token prompt) step 28 ratio **3.97**; every other step of every request at most 1.61
-    (request 6: 0.56-1.61 except step 28). Router margins at that position (137, HF bf16 / fp32 router logits of all 48
-    layers on prompt + our tokens): exact ties (8th = 9th bf16 logit, gap 0) in layers 36 and 40, 1-ulp gaps in layers 32 and
-    28; HF bf16 and HF fp32 choose different top-8 sets in layer 40. At the neighbouring steps the same happens (step 26:
-    ties in 4 layers, sets differ in layers 30, 31; step 27: sets differ in 5 layers; step 29: in 2). With the real
-    weights router ties are present at every position, so one step whose expert choice differs from HF bf16 breaks the
-    per-step 2x rule. **Not changed; needs a human decision** on how L applies to MoE models (see handoff)
+  - **L FAIL**: **5 steps** over the limit 2 (the first compare printed only the worst; an earlier note here said "every
+    other step at most 1.61", which held for request 6 only): request 0 steps 0 / 9 (2.079 / 2.254), request 1 step 2
+    (3.060), request 5 step 23 (3.302), request 6 step 28 (3.972, the worst)
+  - **User decision (L rule for MoE models, CLAUDE.md "Router near-tie rule for L of MoE models")**: a step over the
+    limit is accepted when, at its position, some layer has a near tie in our router logits (2-bf16-ulp margin) and our
+    expert set there differs from HF fp32's. `compare` rerun (stored logits reused; the router logits of ours, HF fp32 and
+    HF bf16 captured in the compare container, one model after another, on each affected request's prompt + our tokens;
+    ours from one baseline forward, which can differ in the last bits from the batched decode step):
+    - accepted: request 0 step 0 (layers 17, 36, 43, 45), request 0 step 9 (layers 3, 21, 22, 24, 25, 28, 29, 37, 44, 47),
+      request 1 step 2 (layer 31), request 6 step 28 (layers 19, 20, 21, 32, 40)
+    - **not accepted: request 5 step 23** (position 86): 13 layers have near ties in our logits there, but in every one our
+      set equals HF fp32's. At the earlier positions of request 5, however, 80 of the 87 positions (prompt and steps 1-22)
+      have layers with a near tie and our set != HF fp32's (e.g. step 15: layers 6, 11, 14, 28, 37, 41, 43, 45; step 16:
+      9 layers); those choices reach step 23 through the KV cache (uncommitted analysis)
+    - Result: **L still FAIL** (4 of 5 steps accepted). Not changed further: whether the rule should also count near-tie
+      differences at the earlier positions of the request is a human decision
+  - Evidence for request 6 step 28 (position 137), top_k-th / (top_k + 1)-th router logits and expert sets:
+
+    | Layer | ours | HF bf16 | HF fp32 |
+    |---|---|---|---|
+    | 36 | -3.1562 / -3.1562 (tie), [0, 14, 25, 42, 46, 52, 73, 87] | -3.1562 / -3.1562 (tie), same set | -3.1452 / -3.1762, same set |
+    | 40 | -3.1719 / -3.1719 (tie), [44, 45, 60, **75**, 78, 79, 108, 110] | -3.1719 / -3.1719 (tie), [44, 45, 60, 78, 79, **80**, 108, 110] | -3.1619 / -3.1783, [44, 45, 60, 78, 79, **80**, 108, 110] |
+
+    In layer 40 the three logits of experts 75 / 80 tie in bf16; ours takes the lower index (75), HF bf16 and fp32 take 80.
+    Layers 19, 20, 21, 32 also have our near ties with a different set than HF fp32 (e.g. layer 19: ours 13, HF 20)
   - Needle 131072 with `--rope-scaling` (our server, full, 2100 blocks): answer "violet-anchor-73", **PASS** (prefill
     47.5 s; one CUDA caching-allocator OOM warning for a 10.2 GB request during the prefill, retried successfully)
 - Step 6, smoke: AIPerf W1 isl512 on our server (Qwen3-30B-A3B, `full --max-batch-size 32 --num-kv-blocks 2000`): 32
@@ -928,6 +946,8 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 6 (user decision): L of MoE models accepts a step over the limit when, at its position, a layer has a router
+  near tie in our logits and our experts there differ from HF fp32's (CLAUDE.md)
 - Stage 6: MoE references use HF `experts_implementation="eager"`; router near-tie cases are drawn again (2-ulp rule for
   the block, the HF bf16 / fp32 drift rule inside layers); the 30B-A3B-size module case uses moe_intermediate_size 512
   (SQLite blob limit); the MoE design: explicit permuted copy, one-CTA route kernel, 7 launches per layer
@@ -937,8 +957,8 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
-- Stage 6: L of Qwen3-30B-A3B fails at one step (ratio 3.97) where router ties change the chosen experts; a rule for
-  MoE models is needed (human decision). `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
+- Stage 6: L of Qwen3-30B-A3B: 5 steps over the limit; the MoE router rule (user decision) accepts 4; request 5 step 23
+  is explained by near-tie expert differences at earlier positions only (human decision whether to count those). `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
   time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)

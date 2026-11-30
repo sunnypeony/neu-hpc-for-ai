@@ -7,7 +7,7 @@ import torch
 
 
 # The trailing Moe arguments of the qwen3_model* entry points (moe_args).
-MOE_ARGTYPES = [ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 2
+MOE_ARGTYPES = [ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 3
 
 
 def load(path):
@@ -97,14 +97,15 @@ def stack_experts(w, args):
             w[f"{prefix}.down_proj"] = torch.stack([w.pop(f"{prefix}.{e}.down_proj.weight") for e in experts])
 
 
-def moe_args(lib, args, tokens):
+def moe_args(lib, args, tokens, router_record=None):
     """The trailing Moe arguments of the qwen3_model* entry points for a step of tokens tokens, and the scratch tensors
     they point to (keep them alive during the call): the per-layer MoE flags (host array), num_experts,
-    num_experts_per_tok, moe_intermediate_size, norm_topk_prob, the int32 and bf16 scratch (moe.cuh moe_ws_*). Dense
-    models: no flags, zeros."""
+    num_experts_per_tok, moe_intermediate_size, norm_topk_prob, the int32 and bf16 scratch (moe.cuh moe_ws_*), and
+    router_record (tests only: a (num_layers, tokens, num_experts) bf16 GPU tensor for every MoE layer's router logits, or
+    None). Dense models: no flags, zeros."""
     num_layers = args["num_hidden_layers"]
     if not args.get("num_experts", 0):
-        return [None, 0, 0, 0, 0, None, None], []
+        return [None, 0, 0, 0, 0, None, None, None], []
     experts = args["num_experts"]
     top_k = args["num_experts_per_tok"]
     inter = args["moe_intermediate_size"]
@@ -112,13 +113,15 @@ def moe_args(lib, args, tokens):
     ws_i32 = torch.empty(lib.qwen3_moe_ws_i32(tokens, experts, top_k), dtype=torch.int32, device="cuda")
     ws_bf16 = torch.empty(lib.qwen3_moe_ws_bf16(tokens, experts, top_k, args["hidden_size"], inter), dtype=torch.bfloat16,
                           device="cuda")
-    return [flags, experts, top_k, inter, int(args["norm_topk_prob"]), ws_i32.data_ptr(), ws_bf16.data_ptr()], [ws_i32, ws_bf16]
+    record = router_record.data_ptr() if router_record is not None else None
+    moe = [flags, experts, top_k, inter, int(args["norm_topk_prob"]), ws_i32.data_ptr(), ws_bf16.data_ptr(), record]
+    return moe, [ws_i32, ws_bf16]
 
 
-def forward(lib, args, w, input_ids, positions, mask):
+def forward(lib, args, w, input_ids, positions, mask, router_record=None):
     """Qwen3ForCausalLM forward. args: the config scalars (module_arg / config.json names); w: GPU bf16 weights by state_dict
     name; input_ids, positions, mask: (batch, seq_len) int64 on the GPU. Allocates the scratch buffers for this (batch,
-    seq_len) and returns the bf16 logits (batch, seq_len, vocab) on the GPU."""
+    seq_len) and returns the bf16 logits (batch, seq_len, vocab) on the GPU. router_record: see moe_args."""
     hidden = args["hidden_size"]
     inter = args["intermediate_size"]
     q_heads = args["num_attention_heads"]
@@ -147,7 +150,7 @@ def forward(lib, args, w, input_ids, positions, mask):
     v = torch.empty_like(k)
     mlp_h = torch.empty(tokens, inter, dtype=torch.bfloat16, device="cuda")
     logits = torch.empty(batch, seq_len, vocab, dtype=torch.bfloat16, device="cuda")
-    moe, scratch = moe_args(lib, args, tokens)
+    moe, scratch = moe_args(lib, args, tokens, router_record)
     err = lib.qwen3_model(input_ids.data_ptr(), positions.data_ptr(), mask.data_ptr(), embed_w.data_ptr(),
                           *layer_weights(w, args), w["model.norm.weight"].data_ptr(), lm_head_w.data_ptr(),
                           hidden_a.data_ptr(), hidden_b.data_ptr(), normed.data_ptr(), sublayer.data_ptr(), h1.data_ptr(),

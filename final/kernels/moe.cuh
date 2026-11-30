@@ -21,7 +21,9 @@ constexpr int MOE_MAX_EXPERTS = 128;  // the router tile width (a power of two >
 // The MoE parameters of a model (host side; dense models: layer_is_moe = nullptr). layer_is_moe: host array of num_layers
 // flags (HF: layer not in mlp_only_layers and (layer + 1) % decoder_sparse_step == 0). An MoE layer reads its router
 // weight from the layer's gate_w pointer, the stacked experts gate_up from up_w and down from down_w.
-// ws_i32 / ws_bf16: scratch (moe_workspace sizes below), shared by the layers.
+// ws_i32 / ws_bf16: scratch (moe_workspace sizes below), shared by the layers. router_record (tests only, final Stage 6
+// L rule; nullptr otherwise): (num_layers, tokens, num_experts) bf16, receives every MoE layer's router logits; layer: the
+// layer of this call (set by the model call sequences, moe_at).
 struct Moe {
     const int* layer_is_moe;
     int num_experts;
@@ -30,6 +32,8 @@ struct Moe {
     bool norm_topk;
     int* ws_i32;
     bf16* ws_bf16;
+    bf16* router_record;
+    int layer;
 };
 
 // Grouped tiles: m-tiles of at most BM rows of one expert's segment (permuted rows tile_row .. tile_end - 1).
@@ -282,6 +286,10 @@ inline void launch_qwen3_moe(const bf16* x, const bf16* router_w, const bf16* ga
     bf16* hp = yp + (long long)assignments * hidden;
 
     launch_linear(x, router_w, logits, tokens, experts, hidden);
+    if (moe.router_record) {
+        long long size = (long long)tokens * experts;
+        cudaMemcpyAsync(moe.router_record + moe.layer * size, logits, size * sizeof(bf16), cudaMemcpyDeviceToDevice);
+    }
     moe_topk_kernel<MOE_MAX_EXPERTS><<<(tokens + MOE_TOPK_BR - 1) / MOE_TOPK_BR, 1>>>(logits, ids, weights, tokens, experts,
                                                                                     top_k, moe.norm_topk);
     with_moe_tiles(assignments, experts, [&](auto tiles) {

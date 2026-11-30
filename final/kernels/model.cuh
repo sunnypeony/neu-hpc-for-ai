@@ -34,6 +34,12 @@ inline bool is_moe_layer(const Moe& moe, int i) {
     return moe.layer_is_moe && moe.layer_is_moe[i];
 }
 
+// The Moe of layer i (its layer index for router_record).
+inline Moe moe_at(Moe moe, int i) {
+    moe.layer = i;
+    return moe;
+}
+
 // Per-layer weights are host arrays of num_layers device pointers, one array per weight kind. An MoE layer (is_moe_layer)
 // reads its router, experts gate_up and experts down weights from the gate_w, up_w and down_w arrays.
 // With tie_word_embeddings the caller passes embed_w as lm_head_w.
@@ -65,7 +71,7 @@ inline void launch_qwen3_model(const void* input_ids, const void* positions, con
                                    (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                    (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
                                    batch, seq_len, hidden, inter, q_heads, kv_heads, head_dim, eps, rope, scale,
-                                   is_moe_layer(moe, i), moe);
+                                   is_moe_layer(moe, i), moe_at(moe, i));
         bf16* done = y;
         y = x;
         x = done;
@@ -139,7 +145,7 @@ inline void launch_qwen3_model_kv(const void* input_ids, const void* positions, 
                                       (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                       (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
                                       batch, q_len, start, max_len, hidden, inter, q_heads, kv_heads, head_dim, eps, rope, scale,
-                                      is_moe_layer(moe, i), moe);
+                                      is_moe_layer(moe, i), moe_at(moe, i));
     });
 }
 
@@ -172,6 +178,6 @@ inline void launch_qwen3_model_paged(const void* input_ids, const void* position
                                          (bf16*)normed, (bf16*)sublayer, (bf16*)h1,
                                          (bf16*)q, (bf16*)k, (bf16*)v, (bf16*)q_tmp, (bf16*)k_tmp, (bf16*)attn, (bf16*)mlp_h, y,
                                          (float*)o_part, (float*)lse, batch, q_len, num_blocks, max_blocks, hidden, inter, q_heads, kv_heads, head_dim,
-                                         eps, rope, scale, is_moe_layer(moe, i), moe);
+                                         eps, rope, scale, is_moe_layer(moe, i), moe_at(moe, i));
     });
 }

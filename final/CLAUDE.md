@@ -245,6 +245,11 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
 - Near-tie rule for generation comparisons (week_07 Stage 0): a divergence from HF is accepted when HF's top1 − top2 logit gap at the first divergent step
   is below or equal to `NEAR_TIE = 0.5` (`server/test_inputs.py`, with its derivation; equality accepted from final Stage 3), and the sequence is compared only up to that step; use
   `test_inputs.compare_generation` in every new generation test
+- Router near-tie rule for L of MoE models (final Stage 6, user decision): an L step whose ratio exceeds 2 is accepted when, at
+  that position, some layer has a router near tie in our router logits (top_k-th and (top_k + 1)-th within the 2-bf16-ulp
+  margin of `tests/moe_inputs.py`) and our selected experts in that layer differ from HF fp32's; every accepted step is
+  printed with the layers, the logit gaps and the expert sets (`server/test_server.py` `moe_accepted`; our router logits
+  from one baseline forward over prompt + our tokens, HF's from hooks). Other steps keep the 2x rule; dense models unchanged
 - Long-context correctness: up to 32768 positions, compare with HF eager as for every other test; beyond
   32768 (where YaRN is active), compare the logits with HF `attn_implementation="sdpa"` at about 40K tokens;
   at 131072 tokens there is no HF reference: only the performance measurement and a check that the
