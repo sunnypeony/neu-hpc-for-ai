@@ -1256,3 +1256,135 @@ Status values: Not started / In progress / PR opened / Merged.
     c32 and W5 TTFT and W6 ITL at 2.5 and 3 req/s are above 10x. Candidate work (not done here): the MoE decode kernels
     (`moe_route_kernel`, the grouped GEMM tiles) and chunked prefill in `Scheduler`
 - Results in `build/aiperf/ours-full-Qwen3-30B-A3B/W1..W6/` and `build/aiperf/vllm-Qwen3-30B-A3B/W6/` (not committed)
+
+## Stage 10 output (Part 3 / Part 5 measurements: our K-GPU Qwen3-30B-A3B server vs vLLM)
+- Branch `final-stage-10-multigpu-aiperf` from `final` at bcd70e3 (Stages 7 and 9 merged), PR [#46](https://github.com/sunnypeony/neu-hpc-for-ai/pull/46) to `final`; status: PR opened. Measurement only: no
+  change to `kernels/`, `modules/`, `tests/`, `server/`; changes in `modal_jobs/` (below). The stage table is left for the merge
+- Step 1, Stage 9's AIPerf "ProducerReaped" exit: **not CPU starvation**
+  - CPU: the Modal container's cgroup quota is 18 CPUs at `gpu="H200:2"` (`cpu.cfs_quota_us` 1800000, `os.cpu_count()` 18;
+    `nproc` prints 2 because of `OMP_NUM_THREADS`), 20 at `H200:4`, 86 at `H200:8` (`cpu=32` at `H200:2` gives 48). During the
+    smoke configuration (K = 2, W2 c8) the two engine cores use about one CPU each (their wave loops spin), the API servers
+    about 0.15 each, AIPerf's processes (dataset manager, record processors, workers) under 0.5 each: 2-8 CPUs in all, far
+    below the quota. Measured with a scratch copy of `modal_dp_server.run` sampling `ps` every 5 s (not committed)
+  - Cause, AIPerf 0.13.0 (`controller/system_controller.py` `_on_service_reaped`): our server has no Prometheus `/metrics`
+    ("Server metrics disabled - no Prometheus endpoints reachable") and there is no DCGM exporter, so the optional
+    `server_metrics_manager` and `gpu_telemetry_manager` go idle, stop heartbeating and are dropped after 2 missed ticks
+    ("missed heartbeats on 2 consecutive ticks; dropping it"). The server metrics manager is a result producer: if it is
+    reaped before it has delivered its (empty) results, AIPerf records a `ProducerReaped` error and exits 1; otherwise "the
+    export is unaffected" and it exits 0. A race. The drop appears in almost every earlier run against our server (Stage 7
+    W1-W6, Stage 11) and the GPU telemetry drop against vLLM too, all exit 0; only Stage 9's c8 lost the race
+  - Change: `aiperf_common.aiperf_command` passes `--no-server-metrics --no-gpu-telemetry` (both servers; only the request
+    metrics are used, they are unchanged). No `cpu=` change. The Stage 9 smoke configuration (`--k 2 --workload-name W2 --only
+    c8 --max-batch-size 32 --num-kv-blocks 2000`) then exits 0 (0 errors, 19 / 21 requests per engine core)
+  - Also in `modal_jobs/`: workload `W2hi` (c64, c128; ISL 512 / OSL 128 as W2) in `aiperf_common.WORKLOADS`;
+    `modal_dp_server.py` takes `--rates` (W6) and several comma-separated workloads per server start
+- Runs (Modal, 2026-11-30; Qwen3-30B-A3B at `ad44e777...` as in Stage 7; ours `modal_dp_server --k K --max-batch-size 32
+  --num-kv-blocks 1088` per engine core (the Stage 7 pool, 6.375 GiB), `--log-steps`): ours K = 1 and K = 2 W1-W6 + W2hi, K = 4
+  and K = 8 W2 + W2hi (one run each); vLLM 2 x H200 (DP 2 + EP) W6 + W2hi, 1 x H200 W2hi (W1-W5 of vLLM from Stage 7a). W6 at
+  the Stage 7 rates 1, 2, 2.5, 3 req/s. **Every configuration of every run exit 0, 0 errors**
+- Part 3 table: ours through the load balancer at K = 2 and K = 1, vLLM on two H200; TTFT / ITL avg / p50 / p99 (ms); ratios
+  of the averages (TTFT, ITL, output tok/s); Stage 7's single-process server (one H200) for reference:
+
+  | Workload | Config | Ours K=2 TTFT | Ours K=2 ITL | Ours K=1 TTFT | Ours K=1 ITL | vLLM 2 GPU TTFT | vLLM 2 GPU ITL | tok/s K=2 / K=1 / vLLM2 | K2/vLLM2 TTFT, ITL, tok/s | K2/K1 TTFT, ITL, tok/s | Stage 7 single-process TTFT / ITL / tok/s | errors K2/K1/v2 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 58.5 / 57.1 / 81.5 | 24.26 / 24.29 / 25.56 | 70.7 / 70.4 / 77.4 | 19.73 / 19.52 / 21.87 | 29.5 / 29.1 / 34.9 | 5.05 / 5.05 / 5.14 | 40.7 / 49.6 / 190.1 | 1.98, 4.80, 0.21 | 0.83, 1.23, 0.82 | 67.5 / 19.84 / 49.4 | 0/0/0 |
+  | W1 | isl512 | 119.7 / 118.1 / 143.3 | 24.54 / 24.53 / 25.13 | 143.6 / 143.7 / 145.4 | 19.25 / 19.24 / 19.39 | 31.4 / 29.9 / 46.6 | 5.06 / 5.06 / 5.15 | 39.5 / 49.4 / 189.1 | 3.82, 4.85, 0.21 | 0.83, 1.27, 0.80 | 142.4 / 19.83 / 48.1 | 0/0/0 |
+  | W1 | isl2048 | 336.1 / 335.8 / 360.6 | 24.83 / 24.86 / 25.50 | 274.4 / 273.9 / 279.8 | 19.49 / 19.40 / 20.15 | 98.9 / 98.6 / 106.4 | 5.12 / 5.12 / 5.19 | 36.7 / 46.5 / 170.3 | 3.40, 4.85, 0.22 | 1.22, 1.27, 0.79 | 272.3 / 19.86 / 45.8 | 0/0/0 |
+  | W2 | c1 | 128.6 / 119.2 / 199.1 | 27.93 / 26.17 / 41.80 | 145.9 / 145.7 / 149.3 | 19.84 / 19.80 / 20.21 | 30.3 / 29.7 / 36.7 | 5.06 / 5.07 / 5.14 | 34.8 / 48.0 / 189.5 | 4.24, 5.51, 0.18 | 0.88, 1.41, 0.73 | 142.1 / 19.43 / 49.0 | 0/0/0 |
+  | W2 | c4 | 311.4 / 356.0 / 408.5 | 31.58 / 31.40 / 33.75 | 410.3 / 491.8 / 504.7 | 26.89 / 26.21 / 29.97 | 94.1 / 105.6 / 202.0 | 6.22 / 6.38 / 6.83 | 118.3 / 133.7 / 577.3 | 3.31, 5.08, 0.21 | 0.76, 1.17, 0.89 | 411.9 / 26.65 / 134.7 | 0/0/0 |
+  | W2 | c8 | 390.5 / 406.9 / 452.2 | 35.05 / 34.69 / 37.69 | 534.5 / 583.9 / 600.9 | 32.33 / 31.62 / 35.85 | 103.5 / 114.1 / 146.0 | 6.73 / 6.53 / 7.43 | 211.3 / 220.4 / 1064.9 | 3.77, 5.21, 0.20 | 0.73, 1.08, 0.96 | 542.1 / 32.62 / 218.4 | 0/0/0 |
+  | W2 | c16 | 630.1 / 656.4 / 685.3 | 40.01 / 39.99 / 44.22 | 993.9 / 1044.5 / 1065.3 | 40.51 / 39.95 / 47.52 | 165.0 / 187.6 / 222.1 | 7.61 / 7.59 / 8.35 | 358.2 / 333.3 / 1802.5 | 3.82, 5.26, 0.20 | 0.63, 0.99, 1.07 | 1012.2 / 42.74 / 317.7 | 0/0/0 |
+  | W2 | c32 | 1139.9 / 1165.2 / 1206.8 | 47.72 / 47.70 / 55.72 | 1718.0 / 1885.6 / 2037.8 | 47.83 / 47.41 / 60.43 | 193.0 / 222.2 / 288.8 | 8.94 / 8.94 / 10.25 | 568.1 / 524.7 / 3070.2 | 5.90, 5.34, 0.19 | 0.66, 1.00, 1.08 | 1952.9 / 49.79 / 494.6 | 0/0/0 |
+  | W3 | isl2048-osl32 | 1314.4 / 1386.6 / 1626.5 | 39.03 / 35.00 / 72.99 | 1748.3 / 1951.4 / 1986.0 | 40.79 / 33.83 / 87.79 | 204.8 / 213.9 / 300.4 | 8.04 / 6.86 / 12.25 | 101.2 / 84.6 / 559.5 | 6.42, 4.85, 0.18 | 0.75, 0.96, 1.20 | 1790.0 / 39.46 / 84.8 | 0/0/0 |
+  | W3 | isl128-osl512 | 203.4 / 213.1 / 245.1 | 36.63 / 36.50 / 37.92 | 268.1 / 291.2 / 313.8 | 33.44 / 33.68 / 34.27 | 51.8 / 49.8 / 92.9 | 6.69 / 6.69 / 6.80 | 216.4 / 235.9 / 1177.4 | 3.93, 5.47, 0.18 | 0.76, 1.10, 0.92 | 278.1 / 35.74 / 220.8 | 0/0/0 |
+  | W4 | osl256-std128 | 203.0 / 139.1 / 425.0 | 37.29 / 37.79 / 39.44 | 260.2 / 165.4 / 601.9 | 34.90 / 35.60 / 37.33 | 105.2 / 99.1 / 140.1 | 8.23 / 8.44 / 9.31 | 192.2 / 205.3 / 851.0 | 1.93, 4.53, 0.23 | 0.78, 1.07, 0.94 | 271.7 / 36.72 / 194.8 | 0/0/0 |
+  | W5 | isl1024-osl256-c32 | 2222.4 / 2280.5 / 2321.7 | 47.70 / 47.48 / 55.52 | 3762.0 / 3867.4 / 3919.6 | 47.10 / 46.53 / 60.57 | 305.5 / 276.7 / 402.8 | 9.86 / 10.08 / 11.32 | 568.9 / 519.0 / 2899.4 | 7.28, 4.84, 0.20 | 0.59, 1.01, 1.10 | 3833.1 / 53.16 / 470.8 | 0/0/0 |
+  | W6 | rate1 | 150.9 / 138.2 / 280.1 | 37.24 / 34.83 / 50.61 | 178.5 / 164.2 / 346.9 | 34.61 / 30.78 / 53.87 | 81.6 / 37.8 / 637.1 | 5.99 / 5.27 / 13.67 | 119.1 / 119.5 / 125.0 | 1.85, 6.22, 0.95 | 0.85, 1.08, 1.00 | 182.4 / 36.78 / 119.6 | 0/0/0 |
+  | W6 | rate2 | 171.0 / 141.3 / 375.2 | 48.01 / 45.90 / 60.61 | 273.8 / 242.5 / 642.2 | 61.51 / 61.42 / 80.08 | 80.5 / 102.4 / 170.0 | 7.19 / 6.21 / 12.54 | 222.7 / 220.9 / 246.5 | 2.12, 6.68, 0.90 | 0.62, 0.78, 1.01 | 223.3 / 54.07 / 222.3 | 0/0/0 |
+  | W6 | rate2.5 | 173.8 / 144.4 / 388.6 | 52.52 / 51.07 / 66.89 | 401.9 / 259.0 / 1881.1 | 68.51 / 68.28 / 85.54 | 79.1 / 98.0 / 170.4 | 7.75 / 6.42 / 13.95 | 269.2 / 261.2 / 306.6 | 2.20, 6.78, 0.88 | 0.43, 0.77, 1.03 | 297.1 / 62.90 / 265.9 | 0/0/0 |
+  | W6 | rate3 | 193.7 / 160.4 / 438.3 | 56.01 / 57.33 / 69.64 | 693.8 / 322.4 / 3174.5 | 72.28 / 76.82 / 83.45 | 91.9 / 104.7 / 188.4 | 8.51 / 6.89 / 16.76 | 311.0 / 297.8 / 365.4 | 2.11, 6.58, 0.85 | 0.28, 0.77, 1.04 | 532.0 / 69.81 / 303.8 | 0/0/0 |
+
+- Scaling, W2 + W2hi (ours `--max-batch-size 32` per engine core): output tok/s (TTFT avg / ITL avg ms):
+
+  | Concurrency | ours K=1 | ours K=2 | ours K=4 | ours K=8 | vLLM 1 GPU | vLLM 2 GPU |
+  |---|---|---|---|---|---|---|
+  | c1 | 48.0 (146 / 19.84) | 34.8 (129 / 27.93) | 40.7 (106 / 23.90) | 43.1 (101 / 22.58) | 253.8 (25 / 3.75) | 189.5 (30 / 5.06) |
+  | c4 | 133.7 (410 / 26.89) | 118.3 (311 / 31.58) | 134.8 (232 / 28.04) | 144.4 (188 / 26.41) | 678.9 (70 / 5.37) | 577.3 (94 / 6.22) |
+  | c8 | 220.4 (535 / 32.33) | 211.3 (390 / 35.05) | 230.8 (288 / 32.61) | 252.2 (237 / 30.04) | 907.9 (246 / 6.93) | 1064.9 (104 / 6.73) |
+  | c16 | 333.3 (994 / 40.51) | 358.2 (630 / 40.01) | 401.5 (479 / 36.33) | 452.1 (359 / 32.78) | 1715.7 (160 / 8.11) | 1802.5 (165 / 7.61) |
+  | c32 | 524.7 (1718 / 47.83) | 568.1 (1140 / 47.72) | 678.5 (703 / 41.91) | 752.4 (682 / 37.36) | 2708.0 (190 / 10.38) | 3070.2 (193 / 8.94) |
+  | c64 | 457.8 (8984 / 61.22) | 915.5 (1780 / 56.26) | 1090.7 (1010 / 50.99) | 1176.7 (1015 / 46.64) | 3744.9 (333 / 14.55) | 4971.3 (363 / 10.06) |
+  | c128 | 454.4 (24329 / 65.89) | 914.3 (8984 / 62.10) | 1147.2 (3162 / 73.82) | 1522.2 (2299 / 59.60) | 5808.1 (395 / 19.00) | 7768.7 (375 / 13.58) |
+
+- Step logs (all configurations of each run; decode step median by batch size, number of steps; empty forwards of the idle
+  ranks, `step idle`):
+
+  - K = 1: decode step median ms by batch (steps): 1: 19.37 (19221), 2: 22.18 (675), 4: 26.23 (1809), 8: 32.79 (4469), 16: 40.23 (709), 32: 47.48 (5849)
+  - K = 2: decode step median ms by batch (steps): 1: 22.10 (20700), 2: 27.15 (4753), 4: 31.52 (9350), 8: 35.90 (1603), 16: 43.30 (3898), 32: 48.15 (3791)
+    - idle prefill: 465 empty forwards, median 109.45 ms, p10 / p90 107.76 / 189.85 ms
+    - idle decode: 19173 empty forwards, median 21.29 ms, p10 / p90 21.08 / 21.94 ms
+  - K = 4: decode step median ms by batch (steps): 1: 21.50 (6122), 2: 28.58 (4189), 4: 32.91 (2554), 8: 38.15 (1904), 16: 45.16 (2525), 32: 50.13 (1516)
+    - idle prefill: 280 empty forwards, median 94.75 ms, p10 / p90 93.11 / 628.64 ms
+    - idle decode: 15707 empty forwards, median 20.62 ms, p10 / p90 20.35 / 23.74 ms
+  - K = 8: decode step median ms by batch (steps): 1: 24.16 (14373), 2: 31.10 (3310), 4: 33.98 (2034), 8: 41.72 (5091), 16: 47.61 (1407), 32: 47.23 (253)
+    - idle prefill: 679 empty forwards, median 90.60 ms, p10 / p90 85.25 / 545.57 ms
+    - idle decode: 39895 empty forwards, median 19.99 ms, p10 / p90 19.69 / 23.55 ms
+
+- Reading:
+  - **Ours K = 2 against vLLM on two H200**: ITL 4.5-6.8x, TTFT 1.9-7.3x, output throughput 0.18-0.23x on W1-W5; on W6 the
+    throughput follows the offered rate (0.85-0.95x) and ITL is 6.2-6.8x. The gap is our per-step cost: our decode step at
+    batch 1 is 22 ms against vLLM's 5 ms ITL
+  - **Ours K = 2 against K = 1** (same architecture): at low concurrency K = 2 is slower per token (ITL 1.23-1.41x at W1 and
+    W2 c1): every decode step adds the expert exchanges (counts, dispatch, combine per MoE layer: the batch-1 step is 22.1 ms
+    against 19.4 ms), and both ranks run every step in lock step. TTFT is lower from c4 on (0.59-0.76x on W2 c4-c32, W3, W5:
+    prefills of different requests run on different ranks). At c16-c32 ITL is equal and throughput 1.07-1.10x; at c64 and c128
+    K = 2 doubles K = 1 (915 against 458 tok/s) **with the cap of 32 sequences per engine core**: K = 1 queues everything
+    above 32 (TTFT 9.0 s and 24.3 s). **Corrected by the addendum below: with `--max-batch-size 128` the gain is only 1.18x
+    (c64) and 1.31x (c128); most of the doubling was the cap, not the second GPU.** W6: the arrivals' prefills are split over two ranks (rate 3: TTFT 194 against 694 ms, ITL 56.0 against 72.3 ms)
+  - **K = 1 against Stage 7's single process**: close on W1-W5, ITL 0.89-1.03x of Stage 7's (e.g. W2 c32 TTFT 1718 against
+    1953 ms, ITL 47.8 against 49.8 ms, 525 against 495 tok/s); W6 at 3 req/s TTFT 694 against 532 ms (p50 322 against 267),
+    ITL 72.3 against 69.8 ms
+  - **Scaling** (c128, cap 32 per engine core): 454 / 914 / 1147 / 1522 tok/s at K = 1 / 2 / 4 / 8 (2.0x, 2.5x, 3.3x of K = 1;
+    these ratios include K = 1's cap: with cap 128, K = 1 reaches 969 tok/s at c128, see the addendum). From K = 2 on, more
+    ranks mostly lower the batch per rank (c128 is 64 / 32 / 16 sequences per rank) while every rank pays the exchanges of the
+    whole group: the batch-1 step is 2-5 ms above K = 1 (19.4 / 22.1 / 21.5 / 24.2 ms) and the slowest rank sets every step. vLLM: 5808
+    on one GPU, 7769 on two (1.34x); our K = 8 reaches 0.26x of vLLM's single GPU at c128
+  - **Empty forwards of idle ranks**: at K = 2, 19173 empty decodes (median 21.3 ms) and 465 empty prefills (median 109.5 ms);
+    K = 4 15707 / 280 (20.6 / 94.8 ms), K = 8 39895 / 679 (20.0 / 90.6 ms). An empty forward only runs the exchanges, but it
+    waits in them for the busy ranks, so its time is the busy ranks' step time (a decode step at small batch, a 512-token
+    prefill), not its own cost. At K = 2, 19173 of the 63268 rank-steps of decode (30 %) are empty: an idle GPU in lock step
+- Results in `build/aiperf/ours-dp1|dp2|dp4|dp8-Qwen3-30B-A3B/`, `vllm-Qwen3-30B-A3B/W2hi/`, `vllm-dp2ep-Qwen3-30B-A3B/W6|W2hi/`
+  (not committed)
+- Addendum, batch-size cap at high concurrency (Modal, 2026-11-30; W2hi only, Qwen3-30B-A3B, same flags as above except
+  `--max-batch-size 128 --num-kv-blocks 1280` per engine core: 128 sequences x `blocks_for(512 + 128)` = 10 blocks = 1280 blocks,
+  6 MiB each = **7.5 GiB** per engine core). Both runs exit 0, 0 errors. The cap-32 rows are the runs above (kept locally in
+  `W2hi-mbs32/`):
+
+    | K | Concurrency | Cap | Output tok/s | Req/s | TTFT avg / p50 / p99 (ms) | ITL avg / p50 / p99 (ms) | Errors |
+    |---|---|---|---|---|---|---|---|
+    | 1 | c64 | 32 | 457.8 | 3.577 | 8983.7 / 10031.5 / 10913.3 | 61.22 / 60.03 / 71.16 | 0 |
+    | 1 | c64 | 128 | 737.8 | 5.765 | 3063.0 / 3702.0 / 3987.1 | 63.14 / 57.78 / 85.09 | 0 |
+    | 1 | c128 | 32 | 454.4 | 3.551 | 24329.5 / 27308.8 / 29121.9 | 65.89 / 66.06 / 72.32 | 0 |
+    | 1 | c128 | 128 | 969.3 | 7.575 | 5161.3 / 6357.9 / 8181.5 | 91.96 / 81.80 / 127.65 | 0 |
+    | 2 | c64 | 32 | 915.5 | 7.155 | 1780.1 / 2095.9 / 2328.0 | 56.26 / 53.46 / 68.20 | 0 |
+    | 2 | c64 | 128 | 869.0 | 6.792 | 1772.5 / 2117.1 / 2381.2 | 60.10 / 57.76 / 72.54 | 0 |
+    | 2 | c128 | 32 | 914.3 | 7.145 | 8984.1 / 10015.0 / 11409.4 | 62.10 / 61.60 / 69.42 | 0 |
+    | 2 | c128 | 128 | 1271.3 | 9.935 | 2435.2 / 2921.2 / 4915.5 | 81.79 / 76.87 / 97.61 | 0 |
+
+    - c64: K2/K1 throughput, cap 32 2.00, cap 128 1.18; cap 128 / cap 32: K=1 1.61, K=2 0.95
+    - c128: K2/K1 throughput, cap 32 2.01, cap 128 1.31; cap 128 / cap 32: K=1 2.13, K=2 1.39
+
+  - Decode step from the step log (cap 128; median over steps with batch b-2..b): K = 1 **56.53 ms at batch 64** (631 steps),
+    **70.63 ms at batch 128** (622 steps); K = 2 (at most 64 per rank at c128) 59.93 ms at batch 64 (1238 rank-steps), 48.98 ms
+    at 32. (Cap 32: 47.5 ms at batch 32.)
+  - Prefill: with a cap of 128 the arrivals of a closed loop are admitted together, so prefills are large: K = 1 up to 84
+    sequences x 512 tokens in one forward (4.8 s), K = 2 34-63 sequences per rank (2.2-4.0 s). Every running sequence waits
+    for them, which is why ITL grows with the cap (K = 1 c128 91.96 against 65.89 ms; K = 2 c128 81.79 against 62.10 ms) while
+    TTFT falls (K = 1 c128 5.2 s against 24.3 s)
+  - **The K = 2 / K = 1 gain does not remain**: 1.18x at c64 and 1.31x at c128 with cap 128, against 2.00x and 2.01x with cap
+    32. K = 1 gains 1.61x (c64) and 2.13x (c128) from the larger cap; K = 2 gains 0.95x and 1.39x (c64 with cap 32 already had
+    32 per rank, so the cap changes only how many are admitted per prefill). What K = 2 adds over K = 1 at the same cap is
+    the split of the prefill and decode work over two GPUs minus the expert exchanges and the lock step (the batch-64 step is
+    59.9 ms at K = 2 against 56.5 ms at K = 1)
+  - The Stage 10 reading above is corrected in place (the K = 2 / K = 1 and scaling bullets). The K = 4 / 8 scaling runs
+    used cap 32 and were not rerun
