@@ -354,10 +354,17 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     every engine core calls `ncclCommInitRank` (`qwen3_ep_init`) before loading the model. K = 1 creates no communicator.
     MoE layers: `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`, through `Moe::ep_layer`): router / top-k / route / gather on the
     rank's tokens (the route step's expert order groups the rows by destination rank), counts per expert exchanged
-    (grouped `ncclSend` / `ncclRecv`, copied to the host), rows dispatched to their experts' ranks, the grouped expert
-    kernels on the received rows (tile table built on the host), results sent back and combined as on one GPU (ascending
-    expert id, bf16 after each add). Exchange buffers sized for K x (the largest token count of the forward over the ranks)
-    x top_k rows (`model_lib.ep_buffers`)
+    (grouped `ncclSend` / `ncclRecv`), rows dispatched to their experts' ranks, the grouped expert kernels on the received
+    rows, results sent back and combined as on one GPU (ascending expert id, bf16 after each add). No host
+    synchronization in the layer (final Stage 18): every transfer has a size known on the host before the forward,
+    cap = `ep_rows` / K = (the largest token count of the forward over the ranks) x top_k rows per peer; the rows for each
+    peer are packed into slot p of a padded send buffer (`ep_offsets_kernel` from the counts, `ep_pack_kernel`), every
+    rank sends and receives cap rows per peer (slot source x cap; only the first received-count rows of a slot are valid),
+    `ep_tiles_kernel` (one CTA) builds the received segments' tile table on the device from the received counts, the
+    grouped kernels run on the upper-bound grid `moe_max_tiles(K x cap, K x local)` (CTAs past the tile count exit), and
+    the results come back in the same slots and are unpacked (`ep_pack_kernel<false>`) before the combine. The padding
+    sends K x cap rows per rank each way. Exchange buffers (`moe_ep_i32` / `moe_ep_bf16`) for K x cap rows
+    (`model_lib.ep_buffers`)
   - Waves (lock step of the EP ranks; `dp_coordinator.py --waves`, set by the launcher for an MoE model with K > 1): when
     no wave runs and an engine core reports a load > 0, the coordinator publishes ("start", n + 1); every engine core then
     iterates in lock step: take arrived requests, admission, an NCCL max all-reduce of (has work, prefill tokens, decode
