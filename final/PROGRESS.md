@@ -937,7 +937,7 @@ Status values: Not started / In progress / PR opened / Merged.
 - Image regression: `modal run -m modal_jobs.modal_rmsnorm` on the image with the new layer passes 22 / 22 (max_abs_err 6.25e-02, as before)
 
 ## vLLM baselines for Qwen3-30B-A3B (Stage 7a / 10a)
-- Branch `final-stage-7a-vllm-moe` from `final` at e3c8010, PR to `final`; status: PR opened. vLLM only; our MoE server (Stage 6)
+- Branch `final-stage-7a-vllm-moe` from `final` at e3c8010, PR [#42](https://github.com/sunnypeony/neu-hpc-for-ai/pull/42) to `final`; status: PR opened. vLLM only; our MoE server (Stage 6)
   will run the same workloads later. The stage table is left for the merge
 - Configurations (vLLM 0.32.0, AIPerf 0.13.0, 2026-11-29/30, Modal, `--max-model-len 4096 --no-enable-prefix-caching`, other defaults):
   - Single GPU: `Qwen/Qwen3-30B-A3B` on one H200 (`modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-30B-A3B
