@@ -26,6 +26,7 @@ from tests.attention_inputs import position_ids_for
 REVISIONS = {
     "Qwen/Qwen3-0.6B": "c1899de289a04d12100db370d81485cdf75e47ca",
     "Qwen/Qwen3-4B": "1cfa9a7208912126459214e8b04321603b3df60c",
+    "Qwen/Qwen3-30B-A3B": "ad44e777bcd18fa416d9da3bd8f70d33ebb85d39",
 }
 
 
@@ -92,6 +93,9 @@ class Server:
         self.weights = {}
         for path in sorted(directory.glob("*.safetensors")):
             self.weights.update(load_file(path, device="cuda"))
+        # Qwen3-30B-A3B (final Stage 6): the experts of every MoE layer stacked once (model_lib.stack_experts); the model
+        # kind comes from the checkpoint's config.json (num_experts), the rest of the server is the same.
+        model_lib.stack_experts(self.weights, self.config)
         self.kv_blocks = KVBlocks(self.config, num_kv_blocks) if num_kv_blocks else None
 
     def encode(self, prompts):

@@ -822,6 +822,140 @@ Status values: Not started / In progress / PR opened / Merged.
   - Decode step time by batch size (median over the W1-W6 step logs): 1: 12.2 ms, 2: 12.3, 4: 12.8, 8: 13.9, 16: 16.0, 32: 19.3
     (Stage 3c: 12.7 / 12.8 / 13.2 / 15.0 / 18.9 / 26.4)
 
+## Stage 6 output
+- Step 1, HF reference (transformers 5.20.1, `modeling_qwen3_moe.py` / `modular_qwen3_moe.py`; Qwen/Qwen3-30B-A3B at
+  `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39`):
+  - Classes: `Qwen3MoeSparseMoeBlock` (block), `Qwen3MoeTopKRouter` (router, `gate.weight` (E, H)), `Qwen3MoeExperts`
+    (`gate_up_proj` (E, 2I, H), gate rows first, `down_proj` (E, H, I)); `Qwen3MoeDecoderLayer` uses the block when the layer
+    is not in `mlp_only_layers` and `(layer + 1) % decoder_sparse_step == 0`, else `Qwen3MoeMLP(intermediate_size)`
+  - Config: hidden 2048, 48 layers, 32 heads, 4 KV heads, head_dim 128, 128 experts, top 8, moe_intermediate_size 768,
+    norm_topk_prob true, decoder_sparse_step 1, mlp_only_layers [], intermediate_size 6144 (unused), tie_word_embeddings
+    false, rope_theta 1e6, no rope scaling, max_position_embeddings 40960, vocab 151936
+  - Computation: logits = F.linear(x, gate) in bf16; probs = softmax(logits, dtype=float32); torch.topk(probs, 8);
+    divided by their fp32 sum; cast to bf16. Eager experts: per expert hit (ascending id), gate / up = chunk(F.linear(x,
+    gate_up)) bf16, h = silu(gate) * up (bf16 ops), y = F.linear(h, down) bf16, y * weight (bf16), `index_add_` into a bf16
+    zeros buffer: the 8 contributions summed in ascending expert order, each add rounded to bf16
+  - **HF's default experts implementation is `grouped_mm`** (`get_correct_experts_implementation`), not the loop above;
+    every MoE reference here uses `experts_implementation="eager"` (as attention uses eager)
+  - Checkpoint: per-expert tensors `mlp.experts.<e>.gate_proj / up_proj / down_proj.weight` (18867 tensors); HF's conversion
+    mapping concatenates them into the stacked layout; ours stacks once at load (`model_lib.stack_experts`)
+- Step 2, kernels (`kernels/moe.cuh`, `launch_qwen3_moe`, 7 launches per MoE layer whatever the number of experts; CLAUDE.md
+  "MoE"): router `launch_linear` -> `moe_topk_kernel` -> `moe_route_kernel` (one CTA, no atomics) -> `moe_gather_kernel`
+  (explicit permuted copy, simpler than gather views) -> `moe_gate_up_kernel` / `moe_down_kernel` (grouped GEMMs over a tile
+  table; 32 x 16 x 64 below 128 rows per expert on average, else 128 x 128 x 64) -> `moe_combine_kernel` (HF's bf16 order).
+  Res-usage / SASS (`libqwen3_moe.so`, static counts):
+
+  | Kernel | REG / STACK / SHARED | SASS |
+  |---|---|---|
+  | `moe_topk_kernel<128>` | 122 / 0 / 9216 | no tensor (not needed) |
+  | `moe_route_kernel<128, 32 / 128>` | 255 / **2016** / 136224 | LDL 179 / STL 313 (spills) |
+  | `moe_gather_kernel`, `moe_combine_kernel` | 16 / 0 / 0, 80 / 0 / 0 | LDG / STG |
+  | `moe_gate_up_kernel<32, 16, 64>` | 255 / 0 / 55848 | HMMA 32, UTMALDG 3 |
+  | `moe_gate_up_kernel<128, 128, 64>` | 255 / **512** / 181632 | HGMMA 32, LDL / STL (as the dense `gate_up_silu_kernel<128, 128, 64>`) |
+  | `moe_down_kernel<32, 16, 64>` | 255 / 0 / 55912 | HMMA 20, UTMALDG 2 |
+  | `moe_down_kernel<128, 128, 64>` | 255 / 0 / 198040 | HGMMA 16, UTMALDG 2 |
+
+  The route kernel's assignments per step (`MOE_ROUTE_C`) is 256: with 64 or 128 (to cut the spill) nvcc did not finish
+  in 20+ minutes, twice, with about 1 s of CPU time (stuck, not compiling); 256 compiles in 20 s. Open question
+- Step 3, module tests (Modal H200, databases regenerated):
+  - `Qwen3MoeSparseMoeBlock` (new four files): **18 / 18**, max abs error 2.56e+2 (a left-padded case: pad tokens x 100,
+    outputs about 1e4). Configurations: hidden 64 / 48 / 16 experts top 4 renormalized; 32 / 16 / 8 top 2 not
+    renormalized; 2048 / **512** / 128 top 8 renormalized (30B-A3B except moe_intermediate_size 512: the 768 module's
+    weights, 1.21e9 bytes, exceed SQLite's 1e9-byte blob limit, which Python cannot raise). Tokens 1, 7, 64, 300, a
+    left-padded (3, 40) batch, and 600 / 2048 (128 x 128 tiles)
+  - Router near ties (`tests/moe_inputs.py`): block test, a token whose HF top_k-th - (top_k + 1)-th router logit gap is at
+    most 2 bf16 ulps is drawn again (both implementations round the same fp32 sum, so their logits are within 1 ulp; 968
+    tokens drawn again). Decoder layer / model tests: also when the gap is at most 2 x the token's largest |HF bf16 - HF
+    fp32| router logit (fp32 copy of the same weights): the first runs with the 2-ulp rule failed 1 / 4 (layer) and 2 / 4
+    (model); the router logits inside a layer differ between HF bf16 and fp32 by 26-163 ulps (99th percentile) and HF bf16
+    and fp32 chose different experts at 2 of 459 tokens. Model test cases shortened to at most 27 valid tokens (the 37 /
+    40-token cases found no draw without a near tie in 5000)
+  - TOL derivation (`Qwen3MoeSparseMoeBlock`, CPU replay of the kernels' numerics vs HF eager vs unrounded fp32 block):
+    replay vs HF **2^-4.09 (5.88e-2)** case 12, token 47, column 1; HF vs fp32 **2^0.65 (1.57)** and replay vs fp32
+    **2^0.64 (1.55)** both case 17, token 83 (a x100 pad token, the fp32 block chooses other experts there; replay and HF
+    agree); without the two padded cases HF vs fp32 at most 4.80e-2, replay vs fp32 4.86e-2. **TOL = 2^-3**
+  - `Qwen3MoeDecoderLayer` 4 / 4 (6.25e-2), `Qwen3MoeForCausalLM` 4 / 4 (8.75e-1), with the dense TOLs (2^-3, 2^-2; no
+    separate derivation)
+  - Every dense module test as in Stage 4: MLP 36 / 36, RMSNorm 22 / 22, RoPE 8 / 8 and +yarn 6 / 6, eager_attention_forward
+    15 / 15, Qwen3Attention 10 / 10, +cache 14 / 14, +paged 32 / 32, Qwen3DecoderLayer 15 / 15, Qwen3ForCausalLM 10 / 10
+    (same max errors; the dense cases are drawn before the MoE ones, so their databases are unchanged)
+- Step 4: the MoE switch is a trailing default argument of every decoder layer / model call sequence (dense callers
+  unchanged); the server chooses the model by the checkpoint's config.json (`num_experts`): `Server` stacks the experts at
+  load, `model_lib.layer_weights` / `moe_args` pass the MoE weights and scratch; `--rope-scaling` as for the dense model.
+  `server/test_server.py` mode full in phases (`modal_server.py --phase ours|hf_bf16|hf_fp32|compare`, results in the
+  Volume); `test_inputs.hf_model` loads MoE models with `experts_implementation="eager"`
+- Step 5, Qwen3-30B-A3B end to end (`full`, plain RoPE, each phase in its own H200 container; peak GPU memory ours 57.6 GiB,
+  HF bf16 57.0 GiB, HF fp32 113.9 GiB):
+  - **D PASS**: ours vs fp32 1.299, HF bf16 vs fp32 0.892, ratio 1.456 (limit 2)
+  - **E PASS** 7 / 7: requests 2-6 identical; requests 0 and 1 near ties at step 7 (gaps 0.25, 0.125)
+  - **L FAIL**: **5 steps** over the limit 2 (the first compare printed only the worst; an earlier note here said "every
+    other step at most 1.61", which held for request 6 only): request 0 steps 0 / 9 (2.079 / 2.254), request 1 step 2
+    (3.060), request 5 step 23 (3.302), request 6 step 28 (3.972, the worst)
+  - **User decision (L rule for MoE models, CLAUDE.md "Router near-tie rule for L of MoE models")**: a step over the
+    limit is accepted when, at its position, some layer has a near tie in our router logits (2-bf16-ulp margin) and our
+    expert set there differs from HF fp32's. `compare` rerun (stored logits reused; the router logits of ours, HF fp32 and
+    HF bf16 captured in the compare container, one model after another, on each affected request's prompt + our tokens;
+    ours from one baseline forward, which can differ in the last bits from the batched decode step):
+    - accepted: request 0 step 0 (layers 17, 36, 43, 45), request 0 step 9 (layers 3, 21, 22, 24, 25, 28, 29, 37, 44, 47),
+      request 1 step 2 (layer 31), request 6 step 28 (layers 19, 20, 21, 32, 40)
+    - **not accepted: request 5 step 23** (position 86): 13 layers have near ties in our logits there, but in every one our
+      set equals HF fp32's. At the earlier positions of request 5, however, 80 of the 87 positions (prompt and steps 1-22)
+      have layers with a near tie and our set != HF fp32's (e.g. step 15: layers 6, 11, 14, 28, 37, 41, 43, 45; step 16:
+      9 layers); those choices reach step 23 through the KV cache (uncommitted analysis)
+    - Result of the first rule: L still FAIL (4 of 5 steps accepted)
+  - **User decision (rule extended)**: a step over the limit is also accepted when an earlier position of the same
+    request (prompt or earlier step) has a layer with a router near tie (same margin) where our experts differ from HF
+    fp32's. Reason: a token's keys and values depend on the experts chosen at its own position, so an expert flip at an
+    earlier position changes every later step through the KV cache (request 5 step 23 has no flip at its own position but
+    79 of its 86 earlier positions have one). For MoE models L is a sanity check under router flips; the strict numerical
+    check of the MoE computation is the module test `Qwen3MoeSparseMoeBlock` (near-tie tokens excluded, TOL derivation)
+  - `compare` rerun with the extended rule: **D PASS (1.456), E PASS (7 / 7), L PASS**, all 5 steps accepted:
+
+    | Request, step (position) | ratio | flip layers at the position | earlier positions with flips | accepted by |
+    |---|---|---|---|---|
+    | 0, 0 (14) | 2.079 | 17, 36, 43, 45 | 13 of 14 | its position |
+    | 0, 9 (23) | 2.254 | 3, 21, 22, 24, 25, 28, 29, 37, 44, 47 | 22 of 23 | its position |
+    | 1, 2 (4) | 3.060 | 31 | 4 of 4 | its position |
+    | 5, 23 (86) | 3.302 | none | 79 of 86 | an earlier position |
+    | 6, 28 (137) | 3.972 | 19, 20, 21, 32, 40 | 130 of 137 | its position |
+
+    The first earlier position is position 0 in every request: the first token has a near tie with a different expert set
+    in 26-32 of the 48 layers
+  - Evidence for request 6 step 28 (position 137), top_k-th / (top_k + 1)-th router logits and expert sets:
+
+    | Layer | ours | HF bf16 | HF fp32 |
+    |---|---|---|---|
+    | 36 | -3.1562 / -3.1562 (tie), [0, 14, 25, 42, 46, 52, 73, 87] | -3.1562 / -3.1562 (tie), same set | -3.1452 / -3.1762, same set |
+    | 40 | -3.1719 / -3.1719 (tie), [44, 45, 60, **75**, 78, 79, 108, 110] | -3.1719 / -3.1719 (tie), [44, 45, 60, 78, 79, **80**, 108, 110] | -3.1619 / -3.1783, [44, 45, 60, 78, 79, **80**, 108, 110] |
+
+    In layer 40 the three logits of experts 75 / 80 tie in bf16; ours takes the lower index (75), HF bf16 and fp32 take 80.
+    Layers 19, 20, 21, 32 also have our near ties with a different set than HF fp32 (e.g. layer 19: ours 13, HF 20)
+  - Needle 131072 with `--rope-scaling` (our server, full, 2100 blocks): answer "violet-anchor-73", **PASS** (prefill
+    47.5 s; one CUDA caching-allocator OOM warning for a 10.2 GB request during the prefill, retried successfully)
+- Step 6, smoke: AIPerf W1 isl512 on our server (Qwen3-30B-A3B, `full --max-batch-size 32 --num-kv-blocks 2000`): 32
+  requests, 0 errors, TTFT 143.3 ms (p50 143.4), ITL 19.837 ms (p50 19.818), 48.0 output tokens/s. No vLLM run (Stage 7)
+- Dense regression of the split `server/test_server.py` (Modal H200, after the MoE changes): Qwen3-4B `full` (phase all, one
+  container) D 0.444, E 4 same + requests 4, 5, 6 near ties (0.125, 0.125, 0.375), L worst request 1 step 0 1.495; Qwen3-0.6B
+  baseline / kv / paged D 0.877, E 3 same + prompt 1 near tie (0.125), L worst step 26 0.949 / step 26 0.949 / step 16 0.881:
+  every number as in Stage 4
+- Time per kernel (nsys, one step of Qwen3-30B-A3B at batch 1, plain RoPE, after warm-up; `cuda_gpu_kern_sum`):
+
+  | Kernel (48 MoE layers) | prefill 512 tokens (ms, share of the MoE kernels) | decode at context 512 (ms, share) |
+  |---|---|---|
+  | `moe_down_kernel<32, 16, 64>` | 43.650 (34.8 %) | 2.081 (19.9 %) |
+  | `moe_route_kernel` | **40.683 (32.5 %)** | **5.668 (54.1 %)** |
+  | `moe_gate_up_kernel<32, 16, 64>` | 37.142 (29.6 %) | 1.861 (17.8 %) |
+  | `moe_combine_kernel` | 2.267 (1.8 %) | 0.311 (3.0 %) |
+  | `moe_gather_kernel` | 0.998 (0.8 %) | 0.057 (0.5 %) |
+  | `moe_topk_kernel` | 0.556 (0.4 %) | 0.506 (4.8 %) |
+  | MoE kernels / whole step | 125.3 of 139.2 ms (90.0 %) | 10.5 of 17.2 ms (60.9 %) |
+
+  The route kernel (one CTA, STACK 2016) takes a third of the MoE time in the prefill (0.85 ms per layer for 4096
+  assignments) and more than half in decode (118 µs per layer for 8 assignments: its fixed cost). Both steps use the
+  32 x 16 x 64 grouped tiles (4096 assignments < 128 x 128 experts), so the 128 x 128 `moe_gate_up_kernel` (STACK 512) is
+  not in these steps; it runs from 16384 assignments per step (prefills of 2048+ tokens). Reported, not optimized in this
+  stage
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -829,12 +963,21 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 6 (user decisions): L of MoE models accepts a step over the limit when, at its position or an earlier position of
+  the same request, a layer has a router near tie in our logits and our experts there differ from HF fp32's (KV-cache
+  dependence); for MoE models L is a sanity check, the MoE module test the strict check (CLAUDE.md)
+- Stage 6: MoE references use HF `experts_implementation="eager"`; router near-tie cases are drawn again (2-ulp rule for
+  the block, the HF bf16 / fp32 drift rule inside layers); the 30B-A3B-size module case uses moe_intermediate_size 512
+  (SQLite blob limit); the MoE design: explicit permuted copy, one-CTA route kernel, 7 launches per layer
 - Stage 4: decode (q_len = 1) of the paged / full modes uses split-KV attention: one CTA per (split, KV head, row) with a 16-row query tile (Round A), splits = the largest power of two with batch × kv_heads × splits ≤ SM count and splits ≤ max_blocks (Round B); the merge always runs (also for one split); scratch allocated per decode step (`model_lib.decode_buffers`, batch × 64 splits); `paged_attention_kernel` (prefill) unchanged: its loads already use TMA, so no `assume_divisible` was added (Step 2)
 - Stage 3c: on the ALIGN16 path, 32 x 16 x 64 for every m <= 127 in both kernels (benchmark: faster or equal at every m <= 32); the BM 1-16 ALIGN16 instantiations removed; the unaligned path keeps the Stage 3 tiles
 - Stage 3b (user decision): variant C — masked loads with `assume_divisible(n, 16)` / `assume_divisible(k, 16)` under a template flag `ALIGN16`, chosen by `with_align16` when `n % 16 == 0 && k % 16 == 0`, Stage 3 kernel otherwise; no padding of m, no latency hints, tiles and W layout unchanged
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
+- Stage 6: for MoE models L is a sanity check under router flips (all 5 steps over the limit accepted by the router
+  near-tie rule); the strict check is the MoE module test. `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
+  time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
 - Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step

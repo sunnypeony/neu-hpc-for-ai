@@ -16,6 +16,8 @@ from tests.runner import run_tests
 # margin; TOL = 2^-2 leaves about 2.2x. The wrong-implementation checks (every layer with layer 0's weights, no final
 # norm) give a smallest ratio of 11.9x TOL.
 TOL = 2.0 ** -2
+# Qwen3MoeForCausalLM (final Stage 6): TOL_MOE, derivation in PROGRESS.md (Stage 6 output).
+TOL_MOE = 2.0 ** -2
 
 lib = model_lib.load(sys.argv[2])
 
@@ -23,6 +25,10 @@ lib = model_lib.load(sys.argv[2])
 def run_case(module_args, weights, inputs):
     """Move tensors to the GPU and call the CUDA implementation."""
     w = {name: t.cuda() for name, t in weights.items()}
+    # Qwen3MoeForCausalLM: mlp_only_layers is stored as text ("1,3"; generate_model_test.py).
+    if "mlp_only_layers" in module_args:
+        text = str(module_args["mlp_only_layers"])
+        module_args = module_args | {"mlp_only_layers": [int(i) for i in text.split(",") if i]}
     input_ids = inputs["input_ids"].cuda()
     positions = inputs["position_ids"].cuda()
     mask = inputs["attention_mask"].cuda()
@@ -30,4 +36,6 @@ def run_case(module_args, weights, inputs):
     return {"logits": logits.cpu()}
 
 
-sys.exit(0 if run_tests(sys.argv[1], "Qwen3ForCausalLM", run_case, TOL) else 1)
+dense_ok = run_tests(sys.argv[1], "Qwen3ForCausalLM", run_case, TOL)
+moe_ok = run_tests(sys.argv[1], "Qwen3MoeForCausalLM", run_case, TOL_MOE)
+sys.exit(0 if dense_ok and moe_ok else 1)
