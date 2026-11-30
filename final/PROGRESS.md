@@ -1400,3 +1400,44 @@ Status values: Not started / In progress / PR opened / Merged.
     59.9 ms at K = 2 against 56.5 ms at K = 1)
   - The Stage 10 reading above is corrected in place (the K = 2 / K = 1 and scaling bullets). The K = 4 / 8 scaling runs
     used cap 32 and were not rerun
+
+## Stage 14 output (implementation checks, single-command measurement)
+- Branch `final-stage-14-checks` from `final` at fad378a, PR [#47](https://github.com/sunnypeony/neu-hpc-for-ai/pull/47) to `final`; status: PR opened. No kernel change. The stage table is left for the merge
+- The "Check Implementation" items, the 962-line example and the 3072 / 1024 measurement are taken from the Stage 14
+  instructions; `docs/assignment/Final_project.md` does not contain them
+- 1a, no SIMT kernels: `grep` over `kernels/`, `modules/`, `engine/`, `multigpu/`: 23 kernel definitions, all `__tile_global__`
+  (kernels/attention.cuh 7: attention, kv_store, kv_attention, paged_store, paged_attention, split_decode, merge_decode;
+  moe.cuh 6: topk, route, gather, gate_up, down, combine; model.cuh 2: embedding, last_token; linear, gate_up_silu, rmsnorm,
+  rope, add; multigpu/a2a_mock.cu 3: gather, expert, scatter), 0 plain `__global__`; no `threadIdx`, `blockIdx`, `blockDim`,
+  `gridDim`, `__shared__`, `__syncthreads`, `__device__`, atomics, `__shfl`, `warpSize`, cooperative groups. Exception: the
+  server's greedy choice is torch `logits.argmax(-1)` on the GPU (`Scheduler.emit` and the static-batch loops), one
+  `at::native::reduce_kernel<..., ArgMaxOps>` per step; `engine/qwen3_generate.cu` takes the argmax on the host. At load
+  time only: torch stacks the MoE experts on the GPU (`model_lib.stack_experts`)
+- 1b, no per-token weight copies (Modal H200, nsys 2026.3.1 `--capture-range=cudaProfilerApi -t cuda` around 4 `Scheduler.step()`
+  decode steps, 4 sequences at contexts 87-90, after a prefill and 4 warm-up steps; scratch harness, not committed):
+  - Qwen3-4B: 20 host-to-device copies (5 per step) totalling 0.001 MB, 4 device-to-host (the argmax ids, 2.5 µs each), 4
+    memsets. Kernels: the Tile kernels of the decode step (linear 50.1 % of the kernel time, gate_up_silu 21.3 %, rmsnorm
+    20.5 %, add, split_decode, rope, paged_store, merge_decode, embedding, last_token) and torch's argmax reduce (4
+    instances, 0.1 %)
+  - Qwen3-30B-A3B: the same 20 / 4 / 4 operations, 0.001 MB host to device. Kernels: moe_down 23.4 %, moe_route 22.9 %,
+    moe_gate_up 21.0 %, linear 14.0 %, rmsnorm 10.1 %, ..., torch's argmax reduce (4 instances, 0.0 %)
+  - The 5 copies per step are `input_ids`, positions, `q_mask` (4 x 1 int64 each), the block table (4 x 2 int32) and
+    `seq_lens` (4 int32): 144 bytes per step from the shapes. The weights stay on the GPU from load time
+- 1c, line counts (no change): `kernels/*.cuh` 1680 (attention 533, moe 367, model 183, moe_ep 171, decoder_layer 119, linear
+  102, mlp 82, rope 64, rmsnorm 40, common 19), `modules/qwen3_model.cu` 145, `engine/` 446 (qwen3_generate.cu 275,
+  test_generate.py 108, tokenizer.h 39, qwen3_tokenize.cpp 24), `server/model_lib.py` 362: 2633 in all, against the
+  assignment's example of 962 lines (ours also has the KV-cache / paged / split-KV attention, YaRN and the MoE and
+  expert-parallel layers)
+- 2, single-command measurement: workload `single` in `aiperf_common.WORKLOADS` (one request after one warm-up, ISL 3072, OSL
+  1024, concurrency 1, `ignore_eos`, temperature 0), selectable in `modal_server_aiperf.py` and `modal_vllm_aiperf.py`;
+  `aiperf_common.save` (the last step of every AIPerf script) prints the TTFT / ITL (avg / p50 / p99) and output tok/s
+  table. vLLM runs with `--max-model-len 8192` (3072 + 1024 is exactly its default 4096). Results (Modal H200, 2026-11-30,
+  Qwen3-4B; both exit 0, 0 errors, ISL 3072 / OSL 1024 as measured by AIPerf):
+
+  | | TTFT (ms) | ITL (ms) | Output tok/s |
+  |---|---|---|---|
+  | Ours (`full --max-batch-size 32 --num-kv-blocks 6400`) | 139.9 | 12.663 | 78.2 |
+  | vLLM 0.32.0 | 55.5 | 3.542 | 277.7 |
+  | Ratio ours / vLLM | 2.52 | 3.58 | 0.28 |
+
+  Consistent with Stage 4's W1 isl2048 (TTFT 2.6x, ITL 3.6x)

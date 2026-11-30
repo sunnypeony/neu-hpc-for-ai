@@ -182,6 +182,23 @@ vLLM: TTFT 10621.8 ms, ITL 7.970 ms (2026-11-09).
 
 Part 0 (within 10x) is met on every workload and on the 128K: TTFT 1.0-3.8x, ITL 2.3-4.2x.
 
+**Single-command measurement** (Stage 14): one sequence of 3072 input and 1024 output tokens (`ignore_eos`, temperature 0,
+concurrency 1, after one warm-up request), workload `single`; both AIPerf scripts print the TTFT / ITL table at the end:
+
+```bash
+modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-4B --mode full --workload-name single --max-batch-size 32 --num-kv-blocks 6400
+```
+
+```bash
+modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name single --max-model-len 8192
+```
+
+| Qwen3-4B, 3072 in / 1024 out | TTFT (ms) | ITL (ms) | Output tok/s |
+|---|---|---|---|
+| Ours (`full`, one H200) | 139.9 | 12.663 | 78.2 |
+| vLLM 0.32.0 (one H200) | 55.5 | 3.542 | 277.7 |
+| Ratio ours / vLLM | **2.52** | **3.58** | 0.28 |
+
 ### Part 1: Qwen3-30B-A3B on one H200 (Stage 7; `full --max-batch-size 32 --num-kv-blocks 1088`)
 
 | Workload | Configuration | Our TTFT (ms) | vLLM TTFT | ratio | Our ITL (ms) | vLLM ITL | ratio |
@@ -303,3 +320,33 @@ Stage 7a W1-W5 runs were made with the collectors enabled.
   prefill (4.8 s at K = 1); every running sequence waits for it (ITL at c128 92 ms against 66 ms with cap 32), since there
   is no chunked prefill.
 - Single node only; TP = 1; the weekly measurement uses one sequence (concurrency 1).
+
+## 8. Implementation checks
+
+(Stage 14; the checks as set in the Stage 14 instructions, which are not in `docs/assignment/Final_project.md`.)
+
+- **No SIMT kernels**: all 23 kernels in `kernels/`, `modules/`, `engine/` and `multigpu/` are CUDA Tile kernels
+  (`__tile_global__`): 20 in `kernels/` (attention 7, MoE 6, model 2, linear, MLP, RMSNorm, RoPE, add) and 3 in
+  `multigpu/a2a_mock.cu`; `modules/` and `engine/` only hold `extern "C"` wrappers and host code. There is no plain
+  `__global__`, `__device__`, `threadIdx`, `blockIdx`, `blockDim`, `__shared__`, `__syncthreads`, atomic or warp
+  shuffle anywhere in them. **Exception**: the Python server picks the greedy token with torch's `logits.argmax(-1)` on
+  the GPU, one torch `reduce_kernel` per step (0.1 % of the decode kernel time of Qwen3-4B); `engine/qwen3_generate.cu`
+  computes the argmax on the host. At load time only, torch also stacks the MoE experts on the GPU (`model_lib.stack_experts`).
+- **Weights are not copied per token** (nsys, 4 decode steps of the `full` Scheduler at batch 4, contexts 87-90, one H200):
+
+  | Model | Host-to-device copies | Bytes | Device-to-host | Memset | Kernels |
+  |---|---|---|---|---|---|
+  | Qwen3-4B | 20 (5 per step) | 0.001 MB in all (144 B per step from the tensor shapes) | 4 (the argmax ids) | 4 | Tile kernels + 1 torch argmax per step |
+  | Qwen3-30B-A3B | 20 (5 per step) | 0.001 MB in all (144 B per step from the tensor shapes) | 4 | 4 | Tile kernels + 1 torch argmax per step |
+
+  The 5 copies per step are the step inputs (`input_ids`, positions, `q_mask`, block table, `seq_lens`); the weights
+  (8 GB / 57 GB) are loaded to the GPU once when the server starts.
+- **Model code line counts** (the assignment's example: 962 lines):
+
+  | Files | Lines |
+  |---|---|
+  | `kernels/*.cuh` (10 headers, including the MoE and expert-parallel layers) | 1680 |
+  | `modules/qwen3_model.cu` | 145 |
+  | `engine/` (`qwen3_generate.cu` 275, `qwen3_tokenize.cpp` 24, `tokenizer.h` 39, `test_generate.py` 108) | 446 |
+  | `server/model_lib.py` | 362 |
+  | Total | 2633 |
