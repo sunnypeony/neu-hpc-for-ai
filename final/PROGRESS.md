@@ -1141,3 +1141,68 @@ Status values: Not started / In progress / PR opened / Merged.
   ITL 8.94 against 10.38 ms; W5 2899.4 against 2633.6 tok/s (1.10x); W2 c8 1064.9 against 907.9-1027.3. W4 is lower on two GPUs
   (851.0 against 936.1 tok/s), likely because its 8 requests with spread output lengths leave small per-rank batches (not
   investigated)
+
+## Stage 7 output (Part 1: our Qwen3-30B-A3B server vs vLLM on one H200)
+- Branch `final-stage-7-moe-aiperf` from `final` at 18810c2 (Stage 6 PR #41 and Stage 7a PR #42 merged), PR [#43](https://github.com/sunnypeony/neu-hpc-for-ai/pull/43) to `final`; status: PR
+  opened. Measurement only: no change to `kernels/`, `modules/`, `tests/`, `server/` or the Modal scripts. The stage table is left for the merge
+- Checkpoint: `Qwen/Qwen3-30B-A3B` is already pinned to `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` in `server.REVISIONS` (Stage 6),
+  the commit vLLM loaded in Stage 7a; no change needed
+- Our server: `modal run -m modal_jobs.modal_server_aiperf --model Qwen/Qwen3-30B-A3B --mode full --log-steps --workload-name <W>
+  --max-batch-size 32 --num-kv-blocks 1088` (one H200, plain RoPE; each workload in its own container, 2026-11-30)
+  - KV pool: the longest W1-W5 sequence is W1 isl2048 + 128 = 2176 tokens = `blocks_for(2176)` = 34 blocks; 32 x 34 = **1088
+    blocks**. Per token 48 layers x 2 (K, V) x 4 KV heads x 128 x 2 bytes = 96 KiB, 6 MiB per 64-token block: **6.375 GiB** (config
+    from the pinned snapshot's `config.json`). Weights about 57 GiB (Stage 6 peak 57.6 GiB without the pool)
+- vLLM: the Stage 7a single-GPU runs (W1-W5) and a new W6 run at the same rates (`modal_vllm_aiperf --model Qwen/Qwen3-30B-A3B
+  --workload-name W6 --rates 1,2,2.5,3`, same image and flags as Stage 7a)
+- W6 rates: our W2 c32 throughput on this model is **3.865 req/s**; rates **1, 2, 2.5, 3 req/s** (26-78 % of it; Stage 3 used up to
+  74 %), 64 requests each, Poisson arrivals, ISL 512 / OSL 128, run on both servers
+- Every configuration of both servers exit 0, 0 errors. TTFT / ITL avg / p50 / p99 in ms; ratios ours / vLLM of the averages:
+
+  | Workload | Configuration | Ours TTFT avg / p50 / p99 (ms) | vLLM TTFT | TTFT ratio (avg) | Ours ITL avg / p50 / p99 (ms) | vLLM ITL | ITL ratio (avg) | Output tok/s ours / vLLM | Req/s ours / vLLM | Errors ours / vLLM |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 67.5 / 67.4 / 70.1 | 19.7 / 19.3 / 26.0 | 3.4 | 19.836 / 19.758 / 20.552 | 3.718 / 3.716 / 3.750 | 5.3 | 49.4 / 259.0 | 0.386 / 2.023 | 0 / 0 |
+  | W1 | isl512 | 142.4 / 142.4 / 144.0 | 25.2 / 25.0 / 28.8 | 5.6 | 19.829 / 19.765 / 20.548 | 3.759 / 3.752 / 3.844 | 5.3 | 48.1 / 253.4 | 0.376 / 1.981 | 0 / 0 |
+  | W1 | isl2048 | 272.3 / 272.2 / 274.4 | 65.9 / 65.4 / 74.6 | 4.1 | 19.863 / 19.860 / 20.039 | 3.815 / 3.815 / 3.839 | 5.2 | 45.8 / 231.7 | 0.358 / 1.811 | 0 / 0 |
+  | W2 | c1 | 142.1 / 141.9 / 144.1 | 25.4 / 24.9 / 33.4 | 5.6 | 19.431 / 19.425 / 19.600 | 3.754 / 3.751 / 3.801 | 5.2 | 49.0 / 253.8 | 0.383 / 1.985 | 0 / 0 |
+  | W2 | c4 | 411.9 / 494.7 / 500.9 | 69.9 / 68.3 / 82.2 | 5.9 | 26.653 / 26.328 / 29.643 | 5.370 / 5.333 / 5.590 | 5.0 | 134.7 / 678.9 | 1.053 / 5.307 | 0 / 0 |
+  | W2 | c8 | 542.1 / 594.6 / 600.1 | 245.5 / 88.4 / 781.8 | 2.2 | 32.616 / 31.883 / 36.194 | 6.928 / 6.683 / 10.513 | 4.7 | 218.4 / 907.9 | 1.707 / 7.094 | 0 / 0 |
+  | W2 | c16 | 1012.2 / 1158.8 / 1163.4 | 160.2 / 163.4 / 182.0 | 6.3 | 42.742 / 41.376 / 49.480 | 8.114 / 8.082 / 8.697 | 5.3 | 317.7 / 1715.7 | 2.483 / 13.409 | 0 / 0 |
+  | W2 | c32 | 1952.9 / 2010.8 / 2022.0 | 190.4 / 184.2 / 280.2 | 10.3 | 49.794 / 49.967 / 64.092 | 10.377 / 10.422 / 10.869 | 4.8 | 494.6 / 2708.0 | 3.865 / 21.164 | 0 / 0 |
+  | W3 | isl2048-osl32 | 1790.0 / 2000.9 / 2012.7 | 228.2 / 237.9 / 298.3 | 7.8 | 39.462 / 32.632 / 87.837 | 8.460 / 8.227 / 11.798 | 4.7 | 84.8 / 518.7 | 2.653 / 16.226 | 0 / 0 |
+  | W3 | isl128-osl512 | 278.1 / 303.5 / 307.5 | 79.4 / 74.6 / 95.9 | 3.5 | 35.745 / 35.841 / 37.103 | 6.988 / 7.007 / 7.090 | 5.1 | 220.8 / 1120.5 | 0.431 / 2.188 | 0 / 0 |
+  | W4 | osl256-std128 | 271.7 / 173.4 / 633.9 | 71.4 / 66.6 / 92.1 | 3.8 | 36.719 / 37.547 / 39.310 | 7.614 / 7.806 / 8.302 | 4.8 | 194.8 / 936.1 | 0.798 / 3.835 | 0 / 0 |
+  | W5 | isl1024-osl256-c32 | 3833.1 / 3950.3 / 3966.8 | 328.0 / 335.0 / 563.1 | 11.7 | 53.162 / 52.660 / 66.949 | 10.886 / 10.828 / 11.663 | 4.9 | 470.8 / 2633.6 | 1.839 / 10.291 | 0 / 0 |
+  | W6 | rate1 | 182.4 / 166.1 / 419.9 | 48.9 / 31.8 / 100.3 | 3.7 | 36.782 / 32.463 / 56.524 | 4.489 / 4.188 / 7.325 | 8.2 | 119.6 / 125.1 | 0.935 / 0.978 | 0 / 0 |
+  | W6 | rate2 | 223.3 / 172.7 / 563.4 | 65.5 / 67.6 / 134.3 | 3.4 | 54.074 / 50.158 / 73.515 | 5.476 / 4.859 / 9.323 | 9.9 | 222.3 / 247.9 | 1.737 / 1.937 | 0 / 0 |
+  | W6 | rate2.5 | 297.1 / 201.2 / 1115.2 | 64.0 / 64.9 / 130.5 | 4.6 | 62.899 / 63.429 / 80.581 | 5.856 / 5.179 / 9.857 | 10.7 | 265.9 / 308.4 | 2.078 / 2.410 | 0 / 0 |
+  | W6 | rate3 | 532.0 / 267.4 / 2729.5 | 75.4 / 71.1 / 149.4 | 7.1 | 69.811 / 74.645 / 80.922 | 6.618 / 6.130 / 10.992 | 10.5 | 303.8 / 367.5 | 2.374 / 2.871 | 0 / 0 |
+
+  vLLM's W2 c8 row is the Stage 7a run with its TTFT tail; against the three Stage 7a reruns (TTFT avg 125.2 / 167.7 / 128.2 ms)
+  our c8 TTFT ratio is 3.2-4.3 and the ITL ratio 4.7-4.8
+- Our decode step time by batch size (step log `step decode`, median over every W1-W5 configuration):
+
+  | Batch | Steps | Median (ms) | p10 / p90 (ms) |
+  |---|---|---|---|
+  | 1 | 18448 | 19.45 | 19.13 / 19.96 |
+  | 2 | 99 | 23.17 | 22.27 / 24.63 |
+  | 4 | 1187 | 25.77 | 24.76 / 27.22 |
+  | 8 | 4306 | 33.98 | 31.73 / 36.57 |
+  | 16 | 630 | 41.18 | 39.29 / 43.50 |
+  | 32 | 1900 | 50.51 | 46.87 / 54.49 |
+
+  (Qwen3-4B after Stage 4: 12.2 ms at batch 1, 19.3 ms at 32. Stage 6's nsys: the MoE kernels are 61 % of a decode step at context 512)
+- Reading:
+  - ITL is 4.7-5.3x vLLM's on every closed-loop workload: the decode step itself (19.5 ms at batch 1 against vLLM's 3.7 ms ITL,
+    50.5 ms at batch 32 against 10.4 ms). TTFT is 2.2-7.8x on W1-W4 and **above 10x at high concurrency with long prompts**: W2
+    c32 10.3x (1952.9 against 190.4 ms) and W5 11.7x (3833.1 against 328.0 ms), where the queued prompts' prefills (W1: 142 ms
+    for one 512-token prompt, 272 ms for 2048) wait behind each other in our one-prefill-batch-per-iteration scheduler
+  - W6: ITL 8.2-10.7x vLLM's, worse than the closed-loop ratio, because every arrival costs a whole prefill (median 138-140 ms,
+    1.0-1.2 requests per prefill) in the iteration that also decodes the running batch, so every running sequence's next token
+    waits for it. Step log at rate 3: 59 prefills x 140 ms over 568 decode iterations = 14.6 ms per iteration, the gap between the
+    mean iteration (54.4 ms) and the median decode step (39.2 ms, batch 11). vLLM interleaves prefill chunks with decode
+    (chunked prefill), so its ITL stays near its decode step. Request throughput at the offered rates: ours 0.935 / 1.737 / 2.078
+    / 2.374, vLLM 0.978 / 1.937 / 2.410 / 2.871 req/s (completed requests over the run time, so our longer latencies lower it)
+  - Part 1 sets no ratio target; for Part 0's 10x (P1: whether Part 4's "any workload" includes this model is still pending), W2
+    c32 and W5 TTFT and W6 ITL at 2.5 and 3 req/s are above 10x. Candidate work (not done here): the MoE decode kernels
+    (`moe_route_kernel`, the grouped GEMM tiles) and chunked prefill in `Scheduler`
+- Results in `build/aiperf/ours-full-Qwen3-30B-A3B/W1..W6/` and `build/aiperf/vllm-Qwen3-30B-A3B/W6/` (not committed)
