@@ -72,11 +72,12 @@ def until_eos(tokens, eos_token_ids):
 
 
 class Server:
-    def __init__(self, lib_path, model_name, log_steps=False, num_kv_blocks=0, rope_scaling=None):
+    def __init__(self, lib_path, model_name, log_steps=False, num_kv_blocks=0, rope_scaling=None, ep=None):
         # log_steps: print one line per generation step (prefill or decode, sequences still running, time of the step,
         # total time of the iteration, KV blocks and tokens / slots in use). num_kv_blocks: size of the block pool of the
         # paged and full modes (0: no pool). rope_scaling: the YaRN parameters (dict, the --rope-scaling JSON) or None for
-        # plain RoPE; applied in every mode through model_lib.rope_args.
+        # plain RoPE; applied in every mode through model_lib.rope_args. ep: model_lib.Ep of an expert-parallel rank (final
+        # Stage 9, Qwen3-30B-A3B over K GPUs; only the full mode's Scheduler uses it), None on one GPU.
         self.log_steps = log_steps
         self.pending_lines = []
         self.iteration_began = 0.0
@@ -95,7 +96,10 @@ class Server:
             self.weights.update(load_file(path, device="cuda"))
         # Qwen3-30B-A3B (final Stage 6): the experts of every MoE layer stacked once (model_lib.stack_experts); the model
         # kind comes from the checkpoint's config.json (num_experts), the rest of the server is the same.
-        model_lib.stack_experts(self.weights, self.config)
+        model_lib.stack_experts(self.weights, self.config, ep)
+        # Return the per-expert tensors (and an EP rank's dropped experts) to the device, not torch's cache.
+        torch.cuda.empty_cache()
+        self.ep = ep
         self.kv_blocks = KVBlocks(self.config, num_kv_blocks) if num_kv_blocks else None
 
     def encode(self, prompts):
@@ -340,8 +344,16 @@ class Scheduler:
         return not self.waiting and not self.running
 
     def step(self):
+        self.server.begin_iteration()
+        admitted = self.admit()
+        if admitted:
+            self.prefill(admitted)
+        if self.running:
+            self.decode()
+
+    def admit(self):
+        """Step 1 of an iteration (admission); returns the admitted sequences (taken from waiting)."""
         server = self.server
-        server.begin_iteration()
         blocks = server.kv_blocks
         admitted = []
         reserved = sum(seq.reserved for seq in self.running)
@@ -354,10 +366,7 @@ class Scheduler:
                 break
             reserved += self.waiting[0].reserved
             admitted.append(self.waiting.popleft())
-        if admitted:
-            self.prefill(admitted)
-        if self.running:
-            self.decode()
+        return admitted
 
     def prefill(self, admitted):
         """Prefill of the newly admitted sequences in one left-padded batch; they join the running batch unless their
@@ -408,7 +417,7 @@ class Scheduler:
         seq_lens = torch.tensor([seq.context for seq in seqs], dtype=torch.int32)
         logits = model_lib.forward_paged(server.lib, server.config, server.weights, server.kv_blocks.k_pools,
                                          server.kv_blocks.v_pools, input_ids.cuda(), positions.cuda(), q_mask.cuda(),
-                                         block_table.cuda(), seq_lens.cuda())
+                                         block_table.cuda(), seq_lens.cuda(), server.ep)
         return logits
 
     def emit(self, seqs, logits):

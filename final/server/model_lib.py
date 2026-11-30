@@ -7,7 +7,8 @@ import torch
 
 
 # The trailing Moe arguments of the qwen3_model* entry points (moe_args).
-MOE_ARGTYPES = [ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 3
+MOE_ARGTYPES = ([ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 3 + [ctypes.c_void_p] + [ctypes.c_int] * 2
+                + [ctypes.c_void_p] * 2 + [ctypes.c_longlong])
 
 
 def load(path):
@@ -28,6 +29,20 @@ def load(path):
     lib.qwen3_moe_ws_i32.restype = ctypes.c_longlong
     lib.qwen3_moe_ws_bf16.argtypes = [ctypes.c_int] * 5
     lib.qwen3_moe_ws_bf16.restype = ctypes.c_longlong
+    # Expert parallelism (final Stage 9).
+    lib.qwen3_ep_unique_id.argtypes = [ctypes.c_void_p]
+    lib.qwen3_ep_unique_id.restype = None
+    lib.qwen3_ep_init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    lib.qwen3_ep_init.restype = ctypes.c_int
+    lib.qwen3_ep_allreduce_max.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    lib.qwen3_ep_allreduce_max.restype = ctypes.c_int
+    lib.qwen3_moe_ep_i32.argtypes = [ctypes.c_longlong, ctypes.c_int]
+    lib.qwen3_moe_ep_i32.restype = ctypes.c_longlong
+    lib.qwen3_moe_ep_bf16.argtypes = [ctypes.c_longlong, ctypes.c_int, ctypes.c_int]
+    lib.qwen3_moe_ep_bf16.restype = ctypes.c_longlong
+    lib.qwen3_model_moe_idle.argtypes = ([ctypes.POINTER(ctypes.c_void_p)] * 3 + [ctypes.c_int] * 2 + MOE_ARGTYPES[:7]
+                                         + MOE_ARGTYPES[8:])
+    lib.qwen3_model_moe_idle.restype = ctypes.c_int
     return lib
 
 
@@ -83,39 +98,106 @@ def layer_pointers(w, name, num_layers):
     return (ctypes.c_void_p * num_layers)(*pointers)
 
 
-def stack_experts(w, args):
+def stack_experts(w, args, ep=None):
     """Replace the per-expert weights of every MoE layer of a checkpoint (mlp.experts.<e>.gate_proj / up_proj / down_proj)
     by the stacked tensors of HF's Qwen3MoeExperts, on the same device: mlp.experts.gate_up_proj (num_experts,
     2 * moe_intermediate_size, hidden), gate rows first, and mlp.experts.down_proj (num_experts, hidden,
-    moe_intermediate_size). Module test weights (HF state_dict) are already stacked."""
+    moe_intermediate_size). Module test weights (HF state_dict) are already stacked. With ep (Ep, final Stage 9) only the
+    rank's experts are kept (ep.experts(args)); the others are dropped."""
     for i in range(args["num_hidden_layers"]):
         prefix = f"model.layers.{i}.mlp.experts"
         if is_moe_layer(args, i) and f"{prefix}.gate_up_proj" not in w:
-            experts = range(args["num_experts"])
+            experts = ep.experts(args) if ep else range(args["num_experts"])
             w[f"{prefix}.gate_up_proj"] = torch.stack([torch.cat([w.pop(f"{prefix}.{e}.gate_proj.weight"),
                                                                   w.pop(f"{prefix}.{e}.up_proj.weight")]) for e in experts])
             w[f"{prefix}.down_proj"] = torch.stack([w.pop(f"{prefix}.{e}.down_proj.weight") for e in experts])
+            for name in [n for n in w if n.startswith(f"{prefix}.")
+                         and not n.endswith("gate_up_proj") and not n.endswith("down_proj")]:
+                del w[name]
 
 
-def moe_args(lib, args, tokens, router_record=None):
+class Ep:
+    """Expert parallelism of one rank (final Stage 9): the NCCL communicator (ep_init) of size ranks; rank r holds experts
+    [r * num_experts / size, (r + 1) * num_experts / size). tokens: the largest token count of the current forward over
+    the ranks (set by the engine core's wave loop), which sizes the exchange buffers (size * tokens * top_k rows)."""
+
+    def __init__(self, comm, size, rank):
+        self.comm = comm
+        self.size = size
+        self.rank = rank
+        self.tokens = 0
+
+    def experts(self, args):
+        local = args["num_experts"] // self.size
+        return range(self.rank * local, (self.rank + 1) * local)
+
+
+def ep_unique_id(lib):
+    """A new NCCL unique id (128 bytes; rank 0 creates it, the DP coordinator distributes it)."""
+    buffer = ctypes.create_string_buffer(128)
+    lib.qwen3_ep_unique_id(buffer)
+    return buffer.raw
+
+
+def ep_init(lib, unique_id, size, rank):
+    """The NCCL communicator of rank in size ranks (ncclCommInitRank on the process's GPU; waits for every rank)."""
+    comm = ctypes.c_void_p()
+    err = lib.qwen3_ep_init(ctypes.create_string_buffer(unique_id, 128), size, rank, ctypes.byref(comm))
+    assert err == 0, f"NCCL error {err}"
+    return comm
+
+
+def ep_allreduce_max(lib, ep, values):
+    """The maximum of each of the ints values over the ranks (NCCL all-reduce; every rank must call it)."""
+    array = (ctypes.c_int * len(values))(*values)
+    err = lib.qwen3_ep_allreduce_max(ep.comm, array, len(values))
+    assert err == 0, f"CUDA error {err}"
+    return list(array)
+
+
+def ep_buffers(lib, args, ep):
+    """The exchange buffers of an expert-parallel forward (moe_ep.cuh) for ep.size * ep.tokens * top_k received rows;
+    returns the trailing ep arguments and the tensors (keep them alive during the call)."""
+    rows = ep.size * ep.tokens * args["num_experts_per_tok"]
+    ep_i32 = torch.empty(lib.qwen3_moe_ep_i32(rows, args["num_experts"]), dtype=torch.int32, device="cuda")
+    ep_bf16 = torch.empty(lib.qwen3_moe_ep_bf16(rows, args["hidden_size"], args["moe_intermediate_size"]),
+                          dtype=torch.bfloat16, device="cuda")
+    return [ep.comm, ep.size, ep.rank, ep_i32.data_ptr(), ep_bf16.data_ptr(), rows], [ep_i32, ep_bf16]
+
+
+def moe_idle(lib, args, w, ep):
+    """An empty forward of an expert-parallel rank (qwen3_model_moe_idle): only the exchanges of every MoE layer, sized for
+    ep.tokens tokens per rank."""
+    moe, scratch = moe_args(lib, args, 0, ep=ep)
+    weights = layer_weights(w, args)
+    err = lib.qwen3_model_moe_idle(*weights[8:], args["hidden_size"], args["num_hidden_layers"], *moe[:7], *moe[8:])
+    assert err == 0, f"CUDA error {err}"
+
+
+def moe_args(lib, args, tokens, router_record=None, ep=None):
     """The trailing Moe arguments of the qwen3_model* entry points for a step of tokens tokens, and the scratch tensors
     they point to (keep them alive during the call): the per-layer MoE flags (host array), num_experts,
     num_experts_per_tok, moe_intermediate_size, norm_topk_prob, the int32 and bf16 scratch (moe.cuh moe_ws_*), and
     router_record (tests only: a (num_layers, tokens, num_experts) bf16 GPU tensor for every MoE layer's router logits, or
-    None). Dense models: no flags, zeros."""
+    None), and the expert-parallel arguments (ep: Ep, ep_buffers; None: one GPU, ep_size 1). Dense models: no flags,
+    zeros."""
     num_layers = args["num_hidden_layers"]
     if not args.get("num_experts", 0):
-        return [None, 0, 0, 0, 0, None, None, None], []
+        return [None, 0, 0, 0, 0, None, None, None, None, 1, 0, None, None, 0], []
     experts = args["num_experts"]
     top_k = args["num_experts_per_tok"]
     inter = args["moe_intermediate_size"]
     flags = (ctypes.c_int * num_layers)(*[int(is_moe_layer(args, i)) for i in range(num_layers)])
     ws_i32 = torch.empty(lib.qwen3_moe_ws_i32(tokens, experts, top_k), dtype=torch.int32, device="cuda")
-    ws_bf16 = torch.empty(lib.qwen3_moe_ws_bf16(tokens, experts, top_k, args["hidden_size"], inter), dtype=torch.bfloat16,
-                          device="cuda")
+    # At least one element: an empty forward (0 tokens) still passes valid pointers to the exchanges.
+    ws_bf16 = torch.empty(max(lib.qwen3_moe_ws_bf16(tokens, experts, top_k, args["hidden_size"], inter), 8),
+                          dtype=torch.bfloat16, device="cuda")
     record = router_record.data_ptr() if router_record is not None else None
     moe = [flags, experts, top_k, inter, int(args["norm_topk_prob"]), ws_i32.data_ptr(), ws_bf16.data_ptr(), record]
-    return moe, [ws_i32, ws_bf16]
+    if ep is None:
+        return moe + [None, 1, 0, None, None, 0], [ws_i32, ws_bf16]
+    ep_moe, ep_scratch = ep_buffers(lib, args, ep)
+    return moe + ep_moe, [ws_i32, ws_bf16] + ep_scratch
 
 
 def forward(lib, args, w, input_ids, positions, mask, router_record=None):
@@ -258,19 +340,19 @@ def kv_pool(args, num_blocks, block_size):
     return list(pool[:, 0]), list(pool[:, 1])
 
 
-def forward_paged(lib, args, w, k_pools, v_pools, input_ids, positions, q_mask, block_table, seq_lens):
+def forward_paged(lib, args, w, k_pools, v_pools, input_ids, positions, q_mask, block_table, seq_lens, ep=None):
     """One step of Qwen3ForCausalLM with a paged KV cache (qwen3_model_paged): the valid (q_mask) new tokens of every row,
     input_ids, positions, q_mask (batch, q_len) int64 on the GPU, are written to the row's blocks (block_table (batch,
     max_blocks) int32) at logical slot = position, then attend to the row's first seq_lens (batch,) int32 slots. Returns
     the bf16 logits (batch, vocab) of the last position of every row on the GPU. Decode steps (q_len 1) also allocate
-    the split-KV scratch (decode_buffers)."""
+    the split-KV scratch (decode_buffers). ep: Ep of an expert-parallel rank (final Stage 9), None on one GPU."""
     batch, q_len = input_ids.shape
     embed_w, norm_w, lm_head_w = head_weights(args, w)
     buffers = step_buffers(args, batch, q_len)
     # The decode partials; prefill (q_len > 1) does not use them.
     partials = decode_buffers(args, batch) if q_len == 1 else [None, None]
     scalars = model_scalars(args)
-    moe, scratch = moe_args(lib, args, batch * q_len)
+    moe, scratch = moe_args(lib, args, batch * q_len, ep=ep)
     err = lib.qwen3_model_paged(input_ids.data_ptr(), positions.data_ptr(), q_mask.data_ptr(), block_table.data_ptr(),
                                 seq_lens.data_ptr(), embed_w, *layer_weights(w, args), norm_w, lm_head_w,
                                 pointers(k_pools), pointers(v_pools), *[t.data_ptr() for t in buffers],

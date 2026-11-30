@@ -24,6 +24,13 @@ constexpr int MOE_MAX_EXPERTS = 128;  // the router tile width (a power of two >
 // ws_i32 / ws_bf16: scratch (moe_workspace sizes below), shared by the layers. router_record (tests only, final Stage 6
 // L rule; nullptr otherwise): (num_layers, tokens, num_experts) bf16, receives every MoE layer's router logits; layer: the
 // layer of this call (set by the model call sequences, moe_at).
+// Expert parallelism (final Stage 9, moe_ep.cuh; ep_layer = nullptr: the single-GPU block): ep_layer is the MoE layer
+// call (launch_qwen3_moe_ep, set only by the libraries that link NCCL), ep_comm the ncclComm_t of the ep_size ranks, ep_rank
+// this rank (it holds experts [ep_rank, ep_rank + 1) * num_experts / ep_size, so the layer's up_w / down_w are the
+// rank's slices), ep_i32 / ep_bf16 the exchange buffers for up to ep_rows received rows (moe_ep_i32 / moe_ep_bf16).
+struct Moe;
+using MoeLayer = void (*)(const bf16* x, const bf16* router_w, const bf16* gate_up_w, const bf16* down_w, bf16* out,
+                          int tokens, int hidden, const Moe& moe);
 struct Moe {
     const int* layer_is_moe;
     int num_experts;
@@ -34,6 +41,13 @@ struct Moe {
     bf16* ws_bf16;
     bf16* router_record;
     int layer;
+    MoeLayer ep_layer;
+    void* ep_comm;
+    int ep_size;
+    int ep_rank;
+    int* ep_i32;
+    bf16* ep_bf16;
+    long long ep_rows;
 };
 
 // Grouped tiles: m-tiles of at most BM rows of one expert's segment (permuted rows tile_row .. tile_end - 1).
@@ -44,11 +58,12 @@ inline int moe_max_tiles(int assignments, int num_experts) {
 }
 
 // Scratch sizes (elements) for tokens tokens. ws_i32: ids (tokens, top_k), weights (tokens, top_k) fp32, pos, perm
-// (tokens * top_k each), the tile table (3 x moe_max_tiles<32>) and the tile count. ws_bf16: router logits (tokens,
+// (tokens * top_k each), the tile table (3 x moe_max_tiles<32>), the tile count and the counts per expert
+// (MOE_MAX_EXPERTS). ws_bf16: router logits (tokens,
 // num_experts), the permuted inputs xp and expert outputs yp (tokens * top_k, hidden) and hp (tokens * top_k, inter).
 inline long long moe_ws_i32(int tokens, int num_experts, int top_k) {
     long long s = (long long)tokens * top_k;
-    return 4 * s + 3LL * moe_max_tiles<32>(s, num_experts) + 4;
+    return 4 * s + 3LL * moe_max_tiles<32>(s, num_experts) + 4 + MOE_MAX_EXPERTS;
 }
 
 inline long long moe_ws_bf16(int tokens, int num_experts, int top_k, int hidden, int inter) {
@@ -101,12 +116,14 @@ __tile_global__ void moe_topk_kernel(const bf16* __restrict__ logits, int* __res
 
 // Groups the assignments (token t, slot r) = a = t * top_k + r by expert, in assignment order within an expert: counts
 // per expert, segment offsets, pos[a] = permuted row of a, perm[row] = its token; and the grouped tile table: tile g
-// covers permuted rows tile_row[g] .. min(tile_row[g] + BM, tile_end[g]) - 1 of expert tile_expert[g]; num_tiles[0].
+// covers permuted rows tile_row[g] .. min(tile_row[g] + BM, tile_end[g]) - 1 of expert tile_expert[g]; num_tiles[0];
+// counts_out[e] = the assignments of expert e (e < num_experts; used by the expert-parallel layer).
 // One CTA (grid 1), MOE_ROUTE_C assignments per step; no atomics.
 template <int EP, int BM>
 __tile_global__ void moe_route_kernel(const int* __restrict__ ids, int* __restrict__ pos, int* __restrict__ perm,
                                       int* __restrict__ tile_expert, int* __restrict__ tile_row, int* __restrict__ tile_end,
-                                      int* __restrict__ num_tiles, int assignments, int top_k) {
+                                      int* __restrict__ num_tiles, int* __restrict__ counts_out, int assignments,
+                                      int top_k, int num_experts) {
     using experts_tile = ct::tile<int, ct::shape<1, EP>>;
     using chunk_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, 1>>;
     using onehot_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, EP>>;
@@ -128,6 +145,7 @@ __tile_global__ void moe_route_kernel(const int* __restrict__ ids, int* __restri
     auto tiles_end = ct::partial_sum(tiles, 1_ic);
     int total{ct::sum(tiles, 1_ic)};
     num_tiles[0] = total;
+    ct::store_masked(counts_out + expert, counts, expert < num_experts);
 
     // Tile g belongs to the expert whose tile range contains it.
     for (auto c : ct::irange(0, (total + MOE_ROUTE_C - 1) / MOE_ROUTE_C)) {
@@ -254,6 +272,43 @@ __tile_global__ void moe_combine_kernel(const bf16* __restrict__ yp, const int* 
     out_view.store_masked(ct::element_cast<bf16>(acc), t, db);
 }
 
+// The scratch of a call for tokens tokens, carved from moe.ws_i32 / moe.ws_bf16 (layout of moe_ws_i32 / moe_ws_bf16).
+struct MoeScratch {
+    int* ids;
+    float* weights;
+    int* pos;
+    int* perm;
+    int* tile_expert;
+    int* tile_row;
+    int* tile_end;
+    int* num_tiles;
+    int* counts;
+    bf16* logits;
+    bf16* xp;
+    bf16* yp;
+    bf16* hp;
+};
+
+inline MoeScratch moe_scratch(const Moe& moe, int tokens, int hidden) {
+    long long assignments = (long long)tokens * moe.top_k;
+    int max_tiles = moe_max_tiles<32>(assignments, moe.num_experts);
+    MoeScratch w;
+    w.ids = moe.ws_i32;
+    w.weights = (float*)(w.ids + assignments);
+    w.pos = w.ids + 2 * assignments;
+    w.perm = w.ids + 3 * assignments;
+    w.tile_expert = w.ids + 4 * assignments;
+    w.tile_row = w.tile_expert + max_tiles;
+    w.tile_end = w.tile_row + max_tiles;
+    w.num_tiles = w.tile_end + max_tiles;
+    w.counts = w.num_tiles + 1;
+    w.logits = moe.ws_bf16;
+    w.xp = w.logits + (long long)tokens * moe.num_experts;
+    w.yp = w.xp + assignments * hidden;
+    w.hp = w.yp + assignments * hidden;
+    return w;
+}
+
 // Grouped tiles: 32 x 16 x 64 (HMMA, as the decode linear tiles) while the experts average fewer than 128 rows, else
 // 128 x 128 x 64 (as the prefill linear tiles).
 template <typename Launch>
@@ -271,19 +326,20 @@ inline void launch_qwen3_moe(const bf16* x, const bf16* router_w, const bf16* ga
     int experts = moe.num_experts;
     int top_k = moe.top_k;
     int assignments = tokens * top_k;
-    int max_tiles = moe_max_tiles<32>(assignments, experts);
-    int* ids = moe.ws_i32;
-    float* weights = (float*)(ids + assignments);
-    int* pos = ids + 2LL * assignments;
-    int* perm = ids + 3LL * assignments;
-    int* tile_expert = ids + 4LL * assignments;
-    int* tile_row = tile_expert + max_tiles;
-    int* tile_end = tile_row + max_tiles;
-    int* num_tiles = tile_end + max_tiles;
-    bf16* logits = moe.ws_bf16;
-    bf16* xp = logits + (long long)tokens * experts;
-    bf16* yp = xp + (long long)assignments * hidden;
-    bf16* hp = yp + (long long)assignments * hidden;
+    MoeScratch w = moe_scratch(moe, tokens, hidden);
+    int* ids = w.ids;
+    float* weights = w.weights;
+    int* pos = w.pos;
+    int* perm = w.perm;
+    int* tile_expert = w.tile_expert;
+    int* tile_row = w.tile_row;
+    int* tile_end = w.tile_end;
+    int* num_tiles = w.num_tiles;
+    int* counts = w.counts;
+    bf16* logits = w.logits;
+    bf16* xp = w.xp;
+    bf16* yp = w.yp;
+    bf16* hp = w.hp;
 
     launch_linear(x, router_w, logits, tokens, experts, hidden);
     if (moe.router_record) {
@@ -296,7 +352,7 @@ inline void launch_qwen3_moe(const bf16* x, const bf16* router_w, const bf16* ga
         using T = decltype(tiles);
         int grid_tiles = moe_max_tiles<T::BM>(assignments, experts);
         moe_route_kernel<MOE_MAX_EXPERTS, T::BM><<<1, 1>>>(ids, pos, perm, tile_expert, tile_row, tile_end, num_tiles,
-                                                          assignments, top_k);
+                                                          counts, assignments, top_k, experts);
         moe_gather_kernel<<<dim3(assignments, (hidden + MOE_ROW_BD - 1) / MOE_ROW_BD), 1>>>(x, perm, xp, tokens,
                                                                                             assignments, hidden);
         dim3 gate_up_grid(grid_tiles, (moe.inter + T::BN - 1) / T::BN);

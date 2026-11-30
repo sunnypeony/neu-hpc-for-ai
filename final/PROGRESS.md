@@ -956,6 +956,55 @@ Status values: Not started / In progress / PR opened / Merged.
   not in these steps; it runs from 16384 assignments per step (prefills of 2048+ tokens). Reported, not optimized in this
   stage
 
+## Stage 9 output
+- Step 1, NCCL in the engine cores: NCCL is called from C++ in the model library (`kernels/moe_ep.cuh`, entry points
+  `qwen3_ep_unique_id`, `qwen3_ep_init`, `qwen3_ep_allreduce_max` of `modules/qwen3_model.cu`) through ctypes; the model
+  library and the EP test library link `-lnccl` (`modal_common.NCCL_MODULES`). Rank 0's engine core creates the unique id
+  and sends it to the coordinator, which publishes it on its `waves` socket until every engine core is ready; each engine
+  core calls `ncclCommInitRank` on its GPU before loading the model (log: "NCCL rank e of K"). K = 1 and dense models create
+  no communicator
+- Step 2, expert-parallel MoE layer (`launch_qwen3_moe_ep`, through `Moe::ep_layer` so that only the NCCL libraries include
+  it): router / top-k / route / gather on the rank's own tokens (the Stage 6 kernels; the route step's expert order groups
+  the rows by destination rank; it now also stores the counts per expert), counts exchange (grouped ncclSend / ncclRecv of
+  each peer's experts' counts, copied to the host), dispatch of the rows (the counts give each received row's expert, so no
+  separate id array is sent), the Stage 6 grouped gate_up / down kernels on the received rows with a tile table built on
+  the host, the results sent back in the sender's permuted order and the Stage 6 combine (ascending expert id, bf16 after
+  each add). A rank with 0 tokens runs every exchange with zero counts. Exchange buffers per forward for K x (largest token
+  count of the forward over the ranks) x top_k rows. **No new kernel**; `moe_route_kernel` gained a counts output (REG 255 /
+  STACK 2016 / SHARED 136224 as in Stage 6)
+- Step 3, lock step (waves through the coordinator, as in vLLM; protocol in CLAUDE.md "Data-parallel server"):
+  - every iteration of a wave on every rank: take arrived requests; admission (`Scheduler.admit`); NCCL max all-reduce of
+    (has work, prefill tokens, decode tokens); stop when has work is 0 on every rank (all ranks see it at the same
+    iteration); prefill forward if any rank prefills, decode forward if any rank decodes, a rank without tokens running an
+    empty forward (`qwen3_model_moe_idle`: only every MoE layer's exchanges, in layer order)
+  - waves: idle engine cores wait for a request or a ("start", n); a request makes the engine core report load > 0, and the
+    coordinator starts wave n + 1 when no wave runs. At the end rank 0 sends ("done", n); if a load > 0 was reported
+    meanwhile (a request that arrived while the wave ended: that engine core had already passed its last all-reduce and
+    picks the request up when idle), the coordinator starts the next wave at once. A stale "start" (number not newer than
+    the engine core's last finished wave) is ignored, so no rank enters a wave alone; a spurious wave (from a stale load)
+    ends after one all-reduce with no work
+  - no deadlock: the forward sequence of an iteration depends only on the all-reduced numbers, so every rank enters the
+    same collectives in the same order. Dense models keep Stage 11's independent engine cores (no waves)
+  - API servers break load ties round-robin (from index % K, then the engine core after the last chosen one)
+- Step 4, correctness (Modal H200):
+  - EP module test (`modules/qwen3_moe_ep.cu`, `tests/run_moe_ep.py`, `modal_jobs/modal_moe_ep.py`, Stage 6 database and
+    generator): **K = 2: 18 / 18, K = 4: 18 / 18**, max abs errors identical to the single-GPU test (2.56e+2 in the padded
+    case, otherwise 1.95e-3 - 3.13e-2), MoE TOL 2^-3. Splits: weights 1..K (even case ids) or K - 1..1, 0 (odd: the last
+    rank has no tokens), e.g. K = 2 [1, 0], [3, 4], [683, 1365]; K = 4 [1, 0, 0, 0], [33, 21, 10, 0], [206, 409, 614, 819]
+  - Qwen3-30B-A3B through the load balancer, **K = 2: test H PASS** (24 requests, 13 / 11 per engine core; HF bf16 loaded
+    next to engine core 0 after `Server` releases torch's cached memory once the experts are stacked: the first run
+    OOM'd there). 4 waves; e.g. wave 1 with loads [0, 1] (one request alone: engine core 0 ran its empty forwards), the
+    mixed max_tokens and staggered groups finishing at different times; step logs: engine core 0 6 empty prefills / 62
+    empty decodes / 149 decodes, engine core 1 6 / 24 / 187; no hang. **K = 4: test H PASS** (24 requests, 6 / 5 / 8 / 5)
+  - K = 1 through the same code: Stage 6's ours phase rerun + compare: D 1.456, E 7 / 7, L PASS (5 steps over the limit, 5
+    accepted): identical to Stage 6
+  - Dense Qwen3-4B at K = 2 (Stage 11 architecture): test H PASS (24 requests, 14 / 10 per engine core)
+- Step 5, smoke: AIPerf W2 c8 on Qwen3-30B-A3B at K = 2 (`modal_dp_server.py --k 2 --workload-name W2 --only c8
+  --max-batch-size 32 --num-kv-blocks 2000`): 32 requests, 0 request errors, TTFT 396.9 ms (p50 404.5), ITL 33.58 ms
+  (p50 33.39), 219.4 output tokens/s, 19 / 21 requests per engine core. AIPerf exited 1 with "ProducerReaped": its
+  optional `server_metrics_manager` (the server metrics scraper) missed heartbeats and was reaped; the request metrics are
+  complete (32 / 32) but AIPerf marks the export DEGRADED. Not investigated (for Stage 10)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -975,6 +1024,7 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 3 (user decision): linear and gate_up_silu tiles only from configurations already measured or compiled (E4, E5, Stage 3 res-usage); `gate_up_silu_kernel<128, 128, 64>` accepted with STACK 512
 
 ## Open items
+- Stage 9: AIPerf "ProducerReaped" (server_metrics_manager) in the W2 c8 run at K = 2; the request metrics are complete
 - Stage 6: for MoE models L is a sanity check under router flips (all 5 steps over the limit accepted by the router
   near-tie rule); the strict check is the MoE module test. `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
   time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512

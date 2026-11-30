@@ -54,6 +54,8 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     benchmark, `A100-80GB` (sm_80)
   - Compile command:
     `nvcc --enable-tile -std=c++20 -arch=sm_90 -shared -Xcompiler -fPIC -Ikernels modules/qwen3_<module>.cu -o build/libqwen3_<module>.so`
+    plus `-lnccl` for the libraries with the expert-parallel MoE layer, `model` and `moe_ep` (final Stage 9,
+    `modal_common.NCCL_MODULES`; NCCL as installed for Stage 8 below)
   - The `.so` is called through ctypes; the `extern "C"` wrapper functions return `cudaError_t` (0 means success)
   - `sqlite3.sqlite_version` in the image is 3.44.2 (≥ 3.37)
 - Compile command for executables (week_04_05 Stage 9: `engine/qwen3_generate.cu`, `engine/qwen3_tokenize.cpp`) (`modal_jobs/modal_common.compile_program`):
@@ -133,6 +135,11 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     and `engine/test_generate.py`; `modal_jobs/modal_common.py` additionally has `compile_program()`
   - Data-parallel server (final Stage 11): `server/dp_launch.py`, `server/dp_load_balancer.py`, `server/dp_api_server.py`,
     `server/dp_coordinator.py`, `server/dp_engine_core.py`, `server/dp_ipc.py`, `modal_jobs/modal_dp_server.py` (see "Data-parallel server")
+  - Expert parallelism (final Stage 9): `kernels/moe_ep.cuh` (`launch_qwen3_moe_ep`, NCCL helpers), the EP entry points of
+    `modules/qwen3_model.cu` (`qwen3_ep_unique_id`, `qwen3_ep_init`, `qwen3_ep_allreduce_max`, `qwen3_model_moe_idle`,
+    `qwen3_moe_ep_i32` / `_bf16`; the model entry points take 6 more trailing ep arguments), `model_lib.Ep` / `ep_*` /
+    `moe_idle`, `Scheduler.admit`; EP module test `modules/qwen3_moe_ep.cu`, `tests/run_moe_ep.py`, `modal_jobs/modal_moe_ep.py`
+    (the Stage 6 database and generator, K processes, uneven token splits)
   - HTTP server (week_07 Stage 1): `server/http_server.py` (the OpenAI-compatible server and its engine thread, see "Server"),
     `server/test_http.py` (test H), `modal_jobs/modal_http.py`; `Server.generate_ids` (`server/server.py`) is the generation loop of the baseline mode,
     shared by `server.generate` (tests D / E), the benchmark and the HTTP server: per-row `max_new_tokens` and `ignore_eos` and an `on_step` callback,
@@ -323,15 +330,36 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     to the engine core with the lowest load (the coordinator's latest list plus the requests sent since); the port opens once
     every engine core has loaded its model
   - one DP coordinator `server/dp_coordinator.py`: the engine cores report their load (waiting + running requests) when it
-    changes; it publishes the list to the API servers at every report and every second. No MoE wave synchronization yet (Stage 9)
+    changes; it publishes the list to the API servers at every report and every second; MoE waves see below (Stage 9)
   - K engine cores `server/dp_engine_core.py`, engine core e on GPU e (`CUDA_VISIBLE_DEVICES=e` set by the launcher): `server.Server`
     and the full mode's `server.Scheduler`; every token goes back to its API server as soon as it is emitted
+  - Qwen3-30B-A3B with K > 1 (final Stage 9, Part 3): the engine cores are the DP + EP ranks: engine core e holds every
+    non-expert weight (embedding, attention, norms, routers, lm_head) and experts [e * 128 / K, (e + 1) * 128 / K) (vLLM's
+    linear placement; `model_lib.Ep`, `stack_experts(..., ep)`); NCCL from C++ through ctypes (no torch.distributed): rank 0
+    creates the unique id (`qwen3_ep_unique_id`), sends it to the coordinator, which publishes it on the `waves` PUB socket;
+    every engine core calls `ncclCommInitRank` (`qwen3_ep_init`) before loading the model. K = 1 creates no communicator.
+    MoE layers: `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`, through `Moe::ep_layer`): router / top-k / route / gather on the
+    rank's tokens (the route step's expert order groups the rows by destination rank), counts per expert exchanged
+    (grouped `ncclSend` / `ncclRecv`, copied to the host), rows dispatched to their experts' ranks, the grouped expert
+    kernels on the received rows (tile table built on the host), results sent back and combined as on one GPU (ascending
+    expert id, bf16 after each add). Exchange buffers sized for K x (the largest token count of the forward over the ranks)
+    x top_k rows (`model_lib.ep_buffers`)
+  - Waves (lock step of the EP ranks; `dp_coordinator.py --waves`, set by the launcher for an MoE model with K > 1): when
+    no wave runs and an engine core reports a load > 0, the coordinator publishes ("start", n + 1); every engine core then
+    iterates in lock step: take arrived requests, admission, an NCCL max all-reduce of (has work, prefill tokens, decode
+    tokens), then the prefill forward if any rank prefills and the decode forward if any rank decodes, a rank without
+    tokens running an empty forward (only the MoE exchanges, `qwen3_model_moe_idle` / `model_lib.moe_idle`; `step idle`
+    in the step log). When the all-reduced has-work flag is 0 all ranks leave the wave at the same iteration and rank 0
+    sends ("done", n); a request that arrived meanwhile (reported load > 0) starts the next wave at once; an engine core joins
+    only waves newer than its last finished one. Dense models and K = 1 keep the independent engine cores (no waves)
+  - The API servers break load ties round-robin (final Stage 9)
   - ZMQ (`server/dp_ipc.py`, ipc sockets in a temporary directory, Python objects): API servers → engine cores PUSH / PULL full
     mesh, engine cores → API servers PUSH / PULL full mesh, engine cores → coordinator PUSH / PULL, coordinator → API servers PUB / SUB
 - P5 (decided in final Stage 11): with TP = 1 the model runs inside the engine core process, as in vLLM with TP = 1; there is no
   separate GPU worker process
 - Start (from `final/`): `python -m server.dp_launch build/libqwen3_model.so Qwen/Qwen3-4B --dp 2 --port 8000 --max-batch-size 32
-  --num-kv-blocks 6400 [--log-steps] [--rope-scaling '<json>']`; it prints `ready` when the load balancer's `/health` answers
+  --num-kv-blocks 6400 [--log-steps] [--rope-scaling '<json>']`; Qwen3-30B-A3B over K GPUs with DP + EP (Stage 9):
+  `python -m server.dp_launch build/libqwen3_model.so Qwen/Qwen3-30B-A3B --dp K ...` (the model kind comes from its config.json); it prints `ready` when the load balancer's `/health` answers
   200, stops every process on SIGTERM / SIGINT or when one exits, and prefixes every process's output with its name
   (`[lb]`, `[api<a>]`, `[coordinator]`, `[engine<e>]`; with `--log-steps` an engine core also logs every request it receives)
 - Modal: `modal_jobs/modal_dp_server.py --k K` (`gpu="H200:K"` through `with_options`), test H (`--test`) or an AIPerf workload

@@ -2,7 +2,8 @@
 2K + 2 processes, started and supervised by this launcher:
   - the HTTP load balancer on --port (server/dp_load_balancer.py), round-robin over the API servers;
   - K API servers on --port + 1 .. --port + K (server/dp_api_server.py);
-  - one DP coordinator (server/dp_coordinator.py), collecting the engine cores' loads and publishing them to the API servers;
+  - one DP coordinator (server/dp_coordinator.py), collecting the engine cores' loads and publishing them to the API servers
+    (and, for an MoE model with K > 1, distributing the NCCL id and starting the waves of the expert-parallel engine cores);
   - K engine cores (server/dp_engine_core.py), engine core e on GPU e (CUDA_VISIBLE_DEVICES=e), each with the model and
     the full mode's scheduler.
 API servers and engine cores are connected by ZMQ in a full mesh, and both to the coordinator (server/dp_ipc.py). The
@@ -14,6 +15,7 @@ Usage (from final/):
         --num-kv-blocks 6400 [--log-steps] [--rope-scaling '<json>']
 """
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -22,6 +24,8 @@ import tempfile
 import threading
 import time
 import urllib.request
+
+from server.server import checkpoint_dir
 
 
 def prefix(name, lines):
@@ -62,7 +66,10 @@ def main():
     engine_flags = ["--max-batch-size", str(args.max_batch_size), "--num-kv-blocks", str(args.num_kv_blocks)]
     engine_flags += (["--log-steps"] if args.log_steps else []) + (["--rope-scaling", args.rope_scaling] if args.rope_scaling else [])
     api_ports = [args.port + 1 + a for a in range(k)]
-    processes = [start("coordinator", ["server.dp_coordinator", directory, str(k)])]
+    # An MoE model over K > 1 GPUs: expert-parallel engine cores in lock step, waves through the coordinator (final Stage 9).
+    moe = bool(json.loads((checkpoint_dir(args.model) / "config.json").read_text()).get("num_experts"))
+    waves = ["--waves"] if moe and k > 1 else []
+    processes = [start("coordinator", ["server.dp_coordinator", directory, str(k)] + waves)]
     processes += [start(f"engine{e}", ["server.dp_engine_core", directory, str(k), str(e), args.lib, args.model] + engine_flags,
                         gpu=str(e)) for e in range(k)]
     processes += [start(f"api{a}", ["server.dp_api_server", directory, str(k), str(a), args.model, "--port", str(api_ports[a]),
