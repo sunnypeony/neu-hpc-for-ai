@@ -14,7 +14,9 @@
 #include "linear.cuh"
 
 constexpr int MOE_TOPK_BR = 16;    // tokens per topk CTA
-constexpr int MOE_ROUTE_C = 256;   // assignments per step of the route kernel
+constexpr int MOE_ROUTE_C = 32;    // assignments per CTA of the route count / scatter kernels
+constexpr int MOE_ROUTE_S = 16;    // chunks per step of the route scan kernel
+constexpr int MOE_ROUTE_G = 32;    // tiles per step of the route scan kernel's tile table
 constexpr int MOE_ROW_BD = 256;    // columns per gather / combine CTA
 constexpr int MOE_MAX_EXPERTS = 128;  // the router tile width (a power of two >= num_experts)
 
@@ -59,11 +61,12 @@ inline int moe_max_tiles(int assignments, int num_experts) {
 
 // Scratch sizes (elements) for tokens tokens. ws_i32: ids (tokens, top_k), weights (tokens, top_k) fp32, pos, perm
 // (tokens * top_k each), the tile table (3 x moe_max_tiles<32>), the tile count and the counts per expert
-// (MOE_MAX_EXPERTS). ws_bf16: router logits (tokens,
+// (MOE_MAX_EXPERTS) and the route chunk table (moe_route_chunks(tokens * top_k) x MOE_MAX_EXPERTS). ws_bf16: router logits (tokens,
 // num_experts), the permuted inputs xp and expert outputs yp (tokens * top_k, hidden) and hp (tokens * top_k, inter).
 inline long long moe_ws_i32(int tokens, int num_experts, int top_k) {
     long long s = (long long)tokens * top_k;
-    return 4 * s + 3LL * moe_max_tiles<32>(s, num_experts) + 4 + MOE_MAX_EXPERTS;
+    return 4 * s + 3LL * moe_max_tiles<32>(s, num_experts) + 4 + MOE_MAX_EXPERTS
+           + ((s + MOE_ROUTE_C - 1) / MOE_ROUTE_C) * MOE_MAX_EXPERTS;
 }
 
 inline long long moe_ws_bf16(int tokens, int num_experts, int top_k, int hidden, int inter) {
@@ -114,31 +117,46 @@ __tile_global__ void moe_topk_kernel(const bf16* __restrict__ logits, int* __res
     }
 }
 
-// Groups the assignments (token t, slot r) = a = t * top_k + r by expert, in assignment order within an expert: counts
-// per expert, segment offsets, pos[a] = permuted row of a, perm[row] = its token; and the grouped tile table: tile g
-// covers permuted rows tile_row[g] .. min(tile_row[g] + BM, tile_end[g]) - 1 of expert tile_expert[g]; num_tiles[0];
-// counts_out[e] = the assignments of expert e (e < num_experts; used by the expert-parallel layer).
-// One CTA (grid 1), MOE_ROUTE_C assignments per step; no atomics.
-template <int EP, int BM>
-__tile_global__ void moe_route_kernel(const int* __restrict__ ids, int* __restrict__ pos, int* __restrict__ perm,
-                                      int* __restrict__ tile_expert, int* __restrict__ tile_row, int* __restrict__ tile_end,
-                                      int* __restrict__ num_tiles, int* __restrict__ counts_out, int assignments,
-                                      int top_k, int num_experts) {
+// The route step: groups the assignments (token t, slot r) = a = t * top_k + r by expert, in assignment order within an
+// expert: counts per expert, segment offsets, pos[a] = permuted row of a, perm[row] = its token; and the grouped tile
+// table: tile g covers permuted rows tile_row[g] .. min(tile_row[g] + BM, tile_end[g]) - 1 of expert tile_expert[g];
+// num_tiles[0]; counts_out[e] = the assignments of expert e (e < num_experts; used by the expert-parallel layer).
+// Three kernels over chunks of MOE_ROUTE_C assignments (final Stage 17; Stage 6 had one CTA with 256 x 128 one-hot steps,
+// STACK 2016), no atomics: count (one CTA per chunk: the chunk's counts per expert into the chunk table), scan (one CTA:
+// totals, offsets, tile table, and every chunk's first row per expert = offset + the expert's assignments in earlier
+// chunks, in place in the chunk table), scatter (one CTA per chunk: row = the chunk's first row + rank within the chunk).
+// The chunk table: (chunks, EP) int, chunks = ceil(assignments / MOE_ROUTE_C).
+template <int EP>
+__tile_global__ void moe_count_kernel(const int* __restrict__ ids, int* __restrict__ chunk_table, int assignments, int chunks) {
     using experts_tile = ct::tile<int, ct::shape<1, EP>>;
     using chunk_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, 1>>;
     using onehot_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, EP>>;
     auto ids_view = ct::partition_view{ct::tensor_span{ids, ct::extents{assignments}}, ct::shape<MOE_ROUTE_C>{}};
-    auto pos_view = ct::partition_view{ct::tensor_span{pos, ct::extents{assignments}}, ct::shape<MOE_ROUTE_C>{}};
+    auto table_view = ct::partition_view{ct::tensor_span{chunk_table, ct::extents{chunks, EP}}, ct::shape<1, EP>{}};
+    int c = ct::bid().x;
     auto expert = ct::iota<experts_tile>();
     auto lane = ct::iota<chunk_tile>();
-    int steps = (assignments + MOE_ROUTE_C - 1) / MOE_ROUTE_C;
+    auto id = ct::reshape<ct::shape<MOE_ROUTE_C, 1>>(ids_view.load_masked(c));
+    auto onehot = ct::select((id == expert) & (c * MOE_ROUTE_C + lane < assignments), ct::ones<onehot_tile>(),
+                             ct::zeros<onehot_tile>());
+    table_view.store(ct::sum(onehot, 0_ic), c, 0);
+}
+
+// One CTA. Grid: 1.
+template <int EP, int BM>
+__tile_global__ void moe_scan_kernel(int* __restrict__ chunk_table, int* __restrict__ tile_expert, int* __restrict__ tile_row,
+                                     int* __restrict__ tile_end, int* __restrict__ num_tiles, int* __restrict__ counts_out,
+                                     int chunks, int num_experts) {
+    using experts_tile = ct::tile<int, ct::shape<1, EP>>;
+    using group_tile = ct::tile<int, ct::shape<MOE_ROUTE_G, 1>>;
+    using owner_tile = ct::tile<int, ct::shape<MOE_ROUTE_G, EP>>;
+    auto table_view = ct::partition_view{ct::tensor_span{chunk_table, ct::extents{chunks, EP}}, ct::shape<MOE_ROUTE_S, EP>{}};
+    auto expert = ct::iota<experts_tile>();
+    int steps = (chunks + MOE_ROUTE_S - 1) / MOE_ROUTE_S;
 
     auto counts = ct::zeros<experts_tile>();
-    for (auto c : ct::irange(0, steps)) {
-        auto id = ct::reshape<ct::shape<MOE_ROUTE_C, 1>>(ids_view.load_masked(c));
-        auto onehot = ct::select((id == expert) & (c * MOE_ROUTE_C + lane < assignments), ct::ones<onehot_tile>(),
-                                 ct::zeros<onehot_tile>());
-        counts = counts + ct::sum(onehot, 0_ic);
+    for (auto s : ct::irange(0, steps)) {
+        counts = counts + ct::sum(table_view.load_masked(s, 0), 0_ic);
     }
     auto offsets = ct::partial_sum(counts, 1_ic) - counts;
     auto tiles = (counts + (BM - 1)) / BM;
@@ -148,9 +166,10 @@ __tile_global__ void moe_route_kernel(const int* __restrict__ ids, int* __restri
     ct::store_masked(counts_out + expert, counts, expert < num_experts);
 
     // Tile g belongs to the expert whose tile range contains it.
-    for (auto c : ct::irange(0, (total + MOE_ROUTE_C - 1) / MOE_ROUTE_C)) {
-        auto g = c * MOE_ROUTE_C + lane;
-        auto owner = ct::select((g >= tiles_end - tiles) & (g < tiles_end), ct::ones<onehot_tile>(), ct::zeros<onehot_tile>());
+    auto lane = ct::iota<group_tile>();
+    for (auto c : ct::irange(0, (total + MOE_ROUTE_G - 1) / MOE_ROUTE_G)) {
+        auto g = c * MOE_ROUTE_G + lane;
+        auto owner = ct::select((g >= tiles_end - tiles) & (g < tiles_end), ct::ones<owner_tile>(), ct::zeros<owner_tile>());
         auto e = ct::sum(owner * expert, 1_ic);
         auto first_tile = ct::sum(owner * (tiles_end - tiles), 1_ic);
         auto start = ct::sum(owner * offsets, 1_ic);
@@ -161,16 +180,48 @@ __tile_global__ void moe_route_kernel(const int* __restrict__ ids, int* __restri
         ct::store_masked(tile_end + g, end, valid);
     }
 
+    // Each chunk's first permuted row per expert, in place of its counts.
     auto running = offsets;
-    for (auto c : ct::irange(0, steps)) {
-        auto a = c * MOE_ROUTE_C + lane;
-        auto id = ct::reshape<ct::shape<MOE_ROUTE_C, 1>>(ids_view.load_masked(c));
-        auto onehot = ct::select((id == expert) & (a < assignments), ct::ones<onehot_tile>(), ct::zeros<onehot_tile>());
-        auto row = ct::sum(onehot * (ct::partial_sum(onehot, 0_ic) - 1 + running), 1_ic);
-        pos_view.store_masked(ct::reshape<ct::shape<MOE_ROUTE_C>>(row), c);
-        ct::store_masked(perm + row, a / top_k, a < assignments);
-        running = running + ct::sum(onehot, 0_ic);
+    for (auto s : ct::irange(0, steps)) {
+        auto block = table_view.load_masked(s, 0);
+        table_view.store_masked(ct::partial_sum(block, 0_ic) - block + running, s, 0);
+        running = running + ct::sum(block, 0_ic);
     }
+}
+
+// pos[a] and perm[pos[a]] for the chunk's assignments. Grid: chunks.
+template <int EP>
+__tile_global__ void moe_scatter_kernel(const int* __restrict__ ids, const int* __restrict__ chunk_table, int* __restrict__ pos,
+                                        int* __restrict__ perm, int assignments, int top_k, int chunks) {
+    using experts_tile = ct::tile<int, ct::shape<1, EP>>;
+    using chunk_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, 1>>;
+    using onehot_tile = ct::tile<int, ct::shape<MOE_ROUTE_C, EP>>;
+    auto ids_view = ct::partition_view{ct::tensor_span{ids, ct::extents{assignments}}, ct::shape<MOE_ROUTE_C>{}};
+    auto pos_view = ct::partition_view{ct::tensor_span{pos, ct::extents{assignments}}, ct::shape<MOE_ROUTE_C>{}};
+    auto table_view = ct::partition_view{ct::tensor_span{chunk_table, ct::extents{chunks, EP}}, ct::shape<1, EP>{}};
+    int c = ct::bid().x;
+    auto expert = ct::iota<experts_tile>();
+    auto a = c * MOE_ROUTE_C + ct::iota<chunk_tile>();
+    auto id = ct::reshape<ct::shape<MOE_ROUTE_C, 1>>(ids_view.load_masked(c));
+    auto onehot = ct::select((id == expert) & (a < assignments), ct::ones<onehot_tile>(), ct::zeros<onehot_tile>());
+    auto row = ct::sum(onehot * (ct::partial_sum(onehot, 0_ic) - 1 + table_view.load(c, 0)), 1_ic);
+    pos_view.store_masked(ct::reshape<ct::shape<MOE_ROUTE_C>>(row), c);
+    ct::store_masked(perm + row, a / top_k, a < assignments);
+}
+
+inline int moe_route_chunks(long long assignments) {
+    return (int)((assignments + MOE_ROUTE_C - 1) / MOE_ROUTE_C);
+}
+
+// The three route launches (assignments > 0); chunk_table: moe_route_chunks(assignments) x MOE_MAX_EXPERTS ints.
+template <int BM>
+inline void launch_moe_route(const int* ids, int* pos, int* perm, int* tile_expert, int* tile_row, int* tile_end, int* num_tiles,
+                             int* counts, int* chunk_table, int assignments, int top_k, int num_experts) {
+    int chunks = moe_route_chunks(assignments);
+    moe_count_kernel<MOE_MAX_EXPERTS><<<chunks, 1>>>(ids, chunk_table, assignments, chunks);
+    moe_scan_kernel<MOE_MAX_EXPERTS, BM><<<1, 1>>>(chunk_table, tile_expert, tile_row, tile_end, num_tiles, counts, chunks,
+                                                   num_experts);
+    moe_scatter_kernel<MOE_MAX_EXPERTS><<<chunks, 1>>>(ids, chunk_table, pos, perm, assignments, top_k, chunks);
 }
 
 // xp[row] = x[perm[row]]. A copy. Grid: (assignments, ceil(hidden / MOE_ROW_BD)).
@@ -283,6 +334,7 @@ struct MoeScratch {
     int* tile_end;
     int* num_tiles;
     int* counts;
+    int* chunk_table;
     bf16* logits;
     bf16* xp;
     bf16* yp;
@@ -302,6 +354,7 @@ inline MoeScratch moe_scratch(const Moe& moe, int tokens, int hidden) {
     w.tile_end = w.tile_row + max_tiles;
     w.num_tiles = w.tile_end + max_tiles;
     w.counts = w.num_tiles + 1;
+    w.chunk_table = w.counts + MOE_MAX_EXPERTS;
     w.logits = moe.ws_bf16;
     w.xp = w.logits + (long long)tokens * moe.num_experts;
     w.yp = w.xp + assignments * hidden;
@@ -352,8 +405,8 @@ inline void launch_qwen3_moe(const bf16* x, const bf16* router_w, const bf16* ga
     with_moe_tiles(assignments, experts, [&](auto tiles) {
         using T = decltype(tiles);
         int grid_tiles = moe_max_tiles<T::BM>(assignments, experts);
-        moe_route_kernel<MOE_MAX_EXPERTS, T::BM><<<1, 1>>>(ids, pos, perm, tile_expert, tile_row, tile_end, num_tiles,
-                                                          counts, assignments, top_k, experts);
+        launch_moe_route<T::BM>(ids, pos, perm, tile_expert, tile_row, tile_end, num_tiles, counts, w.chunk_table,
+                                assignments, top_k, experts);
         moe_gather_kernel<<<dim3(assignments, (hidden + MOE_ROW_BD - 1) / MOE_ROW_BD), 1>>>(x, perm, xp, tokens,
                                                                                             assignments, hidden);
         dim3 gate_up_grid(grid_tiles, (moe.inter + T::BN - 1) / T::BN);
