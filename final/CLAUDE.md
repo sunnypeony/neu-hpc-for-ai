@@ -207,7 +207,7 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     number of experts: router `launch_linear` (bf16 logits) -> `moe_topk_kernel` (fp32 softmax, top_k by `max_element`,
     renormalization, weights rounded to bf16, experts in ascending order) -> `moe_route_kernel` (one CTA, no atomics:
     counts, segment offsets, permuted row of every (token, slot), the grouped tile table) -> `moe_gather_kernel` (permuted
-    copy of the inputs) -> `moe_gate_up_kernel` / `moe_down_kernel` (grouped GEMMs over the tile table, 32 x 16 x 64 or
+    copy of the inputs) -> `moe_gate_up_kernel` / `moe_down_kernel` (grouped GEMMs over the tile table, 32 x 64 x 64 (final Stage 16) or
     128 x 128 x 64 by `with_moe_tiles`) -> `moe_combine_kernel` (bf16(y * w) summed in ascending expert order, each add
     rounded to bf16: HF's eager `index_add_`). Expert weights in HF's stacked layout (`mlp.experts.gate_up_proj` (E, 2I, H),
     gate rows first, `mlp.experts.down_proj` (E, H, I)), built from the checkpoint's per-expert tensors at load time by
@@ -222,6 +222,14 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
     `Qwen3MoeForCausalLM` in the decoder layer and model tests; `tests/moe_inputs.py` (init, router near-tie rules).
     HF references of MoE models use `experts_implementation="eager"` (`test_inputs.hf_model`). `server/test_server.py` mode
     full runs in phases (`ours`, `hf_bf16`, `hf_fp32`, `compare`; `modal_server.py --phase`, results on the Volume)
+  - Matrix-multiplication tiles (BM x BN x BK; final Stage 16 for decode, `kernels/linear.cuh` `with_linear_tiles`,
+    `kernels/mlp.cuh` `with_gate_up_tiles`, `kernels/moe.cuh` `with_moe_tiles`): on the ALIGN16 (TMA) path with m < 128 rows
+    `linear_kernel` 32 x 16 x 256 for n <= 1024 outputs, 32 x 32 x 128 for 1024 < n < 4096, 32 x 64 x 64 for n >= 4096;
+    `gate_up_silu_kernel` 32 x 32 x 128; the MoE grouped kernels 32 x 64 x 64 (fewer than 128 rows per expert on average);
+    prefill (m >= 128) 128 x 128 x 64 everywhere; the unaligned path keeps the Stage 3 tiles. Decode q / k / v projections
+    run as one launch, `qkv_linear_kernel` 32 x 64 x 64 (`launch_qkv_linear`, used by `launch_qkv`; nq, nkv multiples of 64,
+    no weight copy: it reads the three weights). Every tile gives bitwise the same outputs (the k chunks are accumulated in
+    the same order), so the tile choice does not change any test number
   - Benchmark (week_04_05 Stage 10): `benchmark/benchmark.py`, `modal_jobs/modal_benchmark.py` (its results stay in `week_07/benchmark/benchmark_results.md`)
   - Shared by generators (week_04_05 Stage 6): `tests/attention_inputs.py` (the list of padding cases, 2D/4D masks, position_ids); from week_04_05 Stage 7 also `tests/layer_init.py` (decoder layer weight initialization `PROJ_SCALE`, `init_decoder_layer`)
 - TOL derivation (required for every module from week_04_05 Stage 6): in the CPU replay, with the same inputs and weights as the test, also compute

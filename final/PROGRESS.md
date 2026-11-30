@@ -1038,6 +1038,108 @@ Status values: Not started / In progress / PR opened / Merged.
     requests per engine core. Stage 10 at c32: K = 2 568.1, K = 4 678.5 tok/s
 - Docs: README (the K deviation removed; the uneven split stated), CLAUDE.md (the expert ranges)
 
+## Stage 16 output (decode matrix multiplications, Part 4)
+- Branch `final-stage-16-decode-gemm` from `final` at 4b02271; PR to `final`. No change to `moe_route_kernel` or `server/`
+  (session B). The stage table is left for the merge
+- Step 1, tile sweep (uncommitted harness `gemm_bench.cu`, Modal H200, ALIGN16 / TMA path, BM 32, the existing kernel
+  templates; 9 BN x BK variants, BN 16 / 32 / 64, BK 64 / 128 / 256; enough rotating weight copies to exceed 400 MB; MoE
+  kernels with 8 active experts of m rows each). **Every variant STACK 0** (REG 255). **Every variant's output is bitwise
+  equal to the Stage 3c tile 32 x 16 x 64** for every kernel and shape at m = 1 and 32 (the k chunks accumulate in the same
+  order), so the tile choice changes no number of any test and no TOL derivation. Time (µs) at m = 1 / 8 / 32, current
+  tile (16 x 64) -> chosen (BN x BK):
+
+  | Kernel, shape | 16 x 64 (Stage 3c) | chosen | chosen time | GB/s (m = 1) |
+  |---|---|---|---|---|
+  | linear 4B q_proj (4096 x 2560) | 23.5 / 20.3 / 20.1 | 64 x 64 | 12.1 / 12.1 / 12.2 | 1734 |
+  | linear 4B k / v (1024 x 2560) | 10.9 / 10.9 / 10.9 | 16 x 256 (n <= 1024) | 8.1 / 8.2 / 8.0 | 644 |
+  | linear 4B o_proj (2560 x 4096) | 30.4 / 28.3 / 28.1 | 32 x 128 | 14.5 / 13.3 / 13.3 | 1442 |
+  | linear 4B down (2560 x 9728) | 63.8 / 59.5 / 59.7 | 32 x 128 | 29.4 / 26.6 / 26.6 | 1694 |
+  | linear 4B lm_head (151936 x 2560) | 781.5 / 638.4 / 633.7 | 64 x 64 | 265.5 / 217.0 / 210.3 | 2930 |
+  | gate_up 4B (9728, 2560) | 66.3 / 62.6 / 61.0 | 32 x 128 | 42.4 / 38.7 / 35.0 | 2348 |
+  | linear 30B q_proj (4096 x 2048) | 20.0 / 17.5 / 17.5 | 64 x 64 | 10.5 / 10.5 / 10.6 | 1604 |
+  | linear 30B o_proj (2048 x 4096) | 18.0 / 15.5 / 15.5 | 32 x 128 | 13.2 / 13.1 / 13.1 | 1274 |
+  | linear 30B lm_head | 580.2 / 531.5 / 532.1 | 64 x 64 | 197.4 / 172.5 / 174.1 | 3152 |
+  | moe_gate_up 30B (8 experts, 768 x 2048) | 39.6 / 39.4 / 37.9 | 64 x 64 | 21.4 / 20.6 / 19.4 | 2347 |
+  | moe_down 30B (8 experts, 2048 x 768) | 42.3 / 41.0 / 40.5 | 64 x 64 | 16.9 / 14.6 / 14.3 | 1489 |
+
+  Picks (fastest, or the smaller tile within 5 %): `linear_kernel` by output width n: n <= 1024 32 x 16 x 256, 1024 < n <
+  4096 32 x 32 x 128, n >= 4096 32 x 64 x 64 (e.g. q_proj 64 x 128 was 11.6 against 64 x 64's 12.1 µs, within 5 %);
+  `gate_up_silu_kernel` 32 x 32 x 128 (64 x 64 within 5 % at m = 1 but 7-13 % slower at m = 8 / 32); `moe_gate_up_kernel` /
+  `moe_down_kernel` 32 x 64 x 64. Full sweep with every variant in the harness output (not committed)
+- Step 2, fused q / k / v: k_proj and v_proj had nkv / 16 = 64 (4B) and 32 (30B) CTAs, below one wave of 132 SMs. One
+  launch over the three weights (`qkv_linear_kernel<32, 64, 64>`, n = nq + 2 nkv; it reads the three weight pointers, so no
+  weight copy and no change to `server/`, where the load-time stacking would have been): **13.8 µs (4B, n 6144) and 11.0 µs
+  (30B, n 5120) at m = 1, against 28.3 / 24.3 µs for the three best separate launches** (45.3 / 38.4 µs with the Stage 3c
+  tile); outputs bitwise equal. Used for decode (m < 128, nq and nkv multiples of 64); prefill keeps three launches.
+  Res-usage / SASS: `qkv_linear_kernel<32, 64, 64>` REG 255 / STACK 0, HMMA 32, UTMALDG 2; `linear_kernel<32, 64, 64>`,
+  `<32, 32, 128>`, `<32, 16, 256>`, `gate_up_silu_kernel<32, 32, 128>`, `moe_gate_up_kernel<32, 64, 64>`, `moe_down_kernel<32,
+  64, 64>`: STACK 0, HMMA, UTMALDG
+- Step 3, correctness (Modal H200): every module test with the max errors of Stage 6 / 9 (MLP 36 / 36, RMSNorm 22 / 22,
+  RoPE 8 / 8 + yarn 6 / 6, attention 15 / 15 + 10 / 10, +cache 14 / 14, +paged 32 / 32, decoder layer 15 / 15 + MoE 4 / 4,
+  model 10 / 10 + MoE 4 / 4, MoE block 18 / 18, EP K = 2 18 / 18). D / E / L full: Qwen3-4B D 0.444, E with the same near
+  ties (0.125, 0.125, 0.375), L worst 1.495; Qwen3-30B-A3B (phases, stored HF): D 1.456, E 7 / 7, L PASS (the same 5 steps
+  accepted). All identical to before (bitwise-equal kernels); no TOL derivation (no summation order changed)
+- Step 4, measurements (Modal H200, 2026-11-30; ours `full --max-batch-size 32`, 6400 / 1088 KV blocks, plain RoPE; vLLM
+  0.32.0 rerun the same day for W1-W6 of both models to have the request latencies; every configuration of both servers 0
+  errors):
+  - Decode fit (Qwen3-4B `sweep`, YaRN, 56 steps, contexts 4097-32782): **9.66 ms + 0.029 µs per context token** (Stage 4:
+    12.85 ms + 0.041 µs). Sweep TTFT 279.8 / 430.9 / 1069.5 / 2914.3 ms, ITL 10.43 / 9.65 / 10.18 / 10.82 ms at 4K-32K
+  - Decode step median by batch (W1-W6 step logs): Qwen3-4B 1: 9.0 ms, 8: 11.2, 32: 16.6 (Stage 4: 12.2 / 13.9 / 19.3);
+    Qwen3-30B-A3B 1: 16.4, 8: 23.6, 32: 32.2 (Stage 7: 19.45 / 33.98 / 50.51)
+  - Qwen3-4B, request latency (end to end) next to vLLM:
+
+  | Workload | Config | Ours req. latency avg / p50 / p99 (ms) | vLLM req. latency avg / p50 / p99 | latency ratio (avg) | Ours TTFT / ITL (avg) | vLLM TTFT / ITL | TTFT, ITL ratio | errors ours / vLLM |
+  |---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 1224.3 / 1224.6 / 1305.7 | 438.2 / 437.5 / 449.9 | **2.79** | 21.3 / 9.47 | 13.2 / 3.35 | 1.6, 2.8 | 0 / 0 |
+  | W1 | isl512 | 1208.4 / 1207.7 / 1226.7 | 445.1 / 444.9 / 446.3 | **2.72** | 33.3 / 9.25 | 15.3 / 3.38 | 2.2, 2.7 | 0 / 0 |
+  | W1 | isl2048 | 1301.5 / 1296.7 / 1349.2 | 475.3 / 475.4 / 477.4 | **2.74** | 96.2 / 9.49 | 37.8 / 3.45 | 2.5, 2.8 | 0 / 0 |
+  | W2 | c1 | 1237.9 / 1233.6 / 1310.0 | 445.3 / 444.9 / 449.5 | **2.78** | 33.5 / 9.48 | 16.1 / 3.38 | 2.1, 2.8 | 0 / 0 |
+  | W2 | c4 | 1358.5 / 1359.1 / 1364.9 | 480.1 / 480.4 / 482.9 | **2.83** | 84.1 / 10.04 | 36.1 / 3.50 | 2.3, 2.9 | 0 / 0 |
+  | W2 | c8 | 1610.9 / 1618.1 / 1629.0 | 519.2 / 518.1 / 522.0 | **3.10** | 145.3 / 11.54 | 60.3 / 3.61 | 2.4, 3.2 | 0 / 0 |
+  | W2 | c16 | 2059.9 / 2060.4 / 2064.2 | 614.2 / 614.4 / 624.9 | **3.35** | 321.9 / 13.69 | 117.6 / 3.91 | 2.7, 3.5 | 0 / 0 |
+  | W2 | c32 | 2773.5 / 2776.9 / 2806.1 | 783.5 / 781.9 / 796.3 | **3.54** | 563.9 / 17.40 | 178.2 / 4.77 | 3.2, 3.6 | 0 / 0 |
+  | W3 | isl2048-osl32 | 1065.2 / 1063.1 / 1072.7 | 349.5 / 348.5 / 356.4 | **3.05** | 628.8 / 14.08 | 177.3 / 5.55 | 3.5, 2.5 | 0 / 0 |
+  | W3 | isl128-osl512 | 5969.9 / 5939.3 / 6076.1 | 1834.0 / 1833.1 / 1837.8 | **3.26** | 54.8 / 11.58 | 36.2 / 3.52 | 1.5, 3.3 | 0 / 0 |
+  | W4 | osl256-std128 | 3346.7 / 3399.3 / 6199.6 | 994.7 / 1005.4 / 1823.4 | **3.36** | 76.6 / 13.40 | 39.1 / 3.92 | 2.0, 3.4 | 0 / 0 |
+  | W5 | isl1024-osl256-c32 | 5961.6 / 5964.4 / 6063.0 | 1688.7 / 1691.8 / 1707.8 | **3.53** | 1265.2 / 18.42 | 297.8 / 5.46 | 4.2, 3.4 | 0 / 0 |
+  | W6 | rate0.5 | 1239.9 / 1215.8 / 1403.6 | 548.9 / 497.2 / 1235.2 | **2.26** | 36.1 / 9.48 | 29.6 / 4.09 | 1.2, 2.3 | 0 / 0 |
+  | W6 | rate1 | 1305.5 / 1266.2 / 1548.4 | 540.2 / 505.1 / 977.4 | **2.42** | 37.0 / 9.99 | 32.5 / 4.00 | 1.1, 2.5 | 0 / 0 |
+  | W6 | rate1.5 | 1362.9 / 1308.6 / 1666.5 | 516.3 / 480.0 / 948.4 | **2.64** | 37.4 / 10.44 | 29.4 / 3.83 | 1.3, 2.7 | 0 / 0 |
+  | W6 | rate2 | 1438.9 / 1347.0 / 1814.0 | 518.1 / 507.4 / 620.6 | **2.78** | 37.9 / 11.03 | 32.6 / 3.82 | 1.2, 2.9 | 0 / 0 |
+  latency ratio range 2.26 (W6 rate0.5) - 3.54 (W2 c32)
+
+    **End-to-end latency ratio 2.26-3.54**: within 3x on W1, W2 c1-c4 and W6 (all rates); above 3x on W2 c8-c32 (3.10-3.54),
+    W3 (3.05, 3.26), W4 (3.36), W5 (3.53)
+  - Qwen3-30B-A3B (one H200), request latency next to vLLM:
+
+  | Workload | Config | Ours req. latency avg / p50 / p99 (ms) | vLLM req. latency avg / p50 / p99 | latency ratio (avg) | Ours TTFT / ITL (avg) | vLLM TTFT / ITL | TTFT, ITL ratio | errors ours / vLLM |
+  |---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 2147.5 / 2147.6 / 2166.9 | 490.2 / 490.2 / 491.6 | **4.38** | 43.1 / 16.57 | 18.7 / 3.71 | 2.3, 4.5 | 0 / 0 |
+  | W1 | isl512 | 2222.5 / 2220.2 / 2244.1 | 497.3 / 497.1 / 499.1 | **4.47** | 91.6 / 16.78 | 23.6 / 3.73 | 3.9, 4.5 | 0 / 0 |
+  | W1 | isl2048 | 2398.8 / 2395.9 / 2417.5 | 546.7 / 545.1 / 564.7 | **4.39** | 274.8 / 16.73 | 63.7 / 3.80 | 4.3, 4.4 | 0 / 0 |
+  | W2 | c1 | 2183.5 / 2182.1 / 2199.0 | 497.4 / 497.4 / 498.8 | **4.39** | 90.5 / 16.48 | 23.7 / 3.73 | 3.8, 4.4 | 0 / 0 |
+  | W2 | c4 | 2817.7 / 2805.6 / 2894.9 | 866.3 / 736.1 / 1753.5 | **3.25** | 264.1 / 20.11 | 194.8 / 5.29 | 1.4, 3.8 | 0 / 0 |
+  | W2 | c8 | 3462.4 / 3441.1 / 3555.5 | 942.5 / 945.3 / 959.7 | **3.67** | 490.6 / 23.41 | 97.4 / 6.66 | 5.0, 3.5 | 0 / 0 |
+  | W2 | c16 | 4502.2 / 4473.5 / 4605.7 | 1154.8 / 1160.2 / 1183.5 | **3.90** | 953.1 / 27.95 | 141.6 / 7.98 | 6.7, 3.5 | 0 / 0 |
+  | W2 | c32 | 5992.8 / 6023.2 / 6067.8 | 1480.4 / 1474.7 / 1582.4 | **4.05** | 1617.4 / 34.46 | 203.9 / 10.05 | 7.9, 3.4 | 0 / 0 |
+  | W3 | isl2048-osl32 | 2728.2 / 2723.2 / 2767.7 | 480.4 / 480.9 / 493.6 | **5.68** | 1787.0 / 30.39 | 222.4 / 8.33 | 8.0, 3.6 | 0 / 0 |
+  | W3 | isl128-osl512 | 12561.7 / 12608.0 / 12684.0 | 3534.9 / 3543.1 / 3583.8 | **3.55** | 150.1 / 24.29 | 77.9 / 6.77 | 1.9, 3.6 | 0 / 0 |
+  | W4 | osl256-std128 | 6656.3 / 6806.5 / 12183.3 | 1895.6 / 1952.2 / 3482.4 | **3.51** | 203.9 / 26.50 | 68.7 / 7.48 | 3.0, 3.5 | 0 / 0 |
+  | W5 | isl1024-osl256-c32 | 12459.5 / 12437.9 / 12586.9 | 3027.4 / 3029.9 / 3175.5 | **4.12** | 3754.2 / 34.14 | 307.6 / 10.67 | 12.2, 3.2 | 0 / 0 |
+  | W6 | rate1 | 3207.7 / 2909.3 / 4377.9 | 608.2 / 570.2 / 944.3 | **5.27** | 110.2 / 24.39 | 45.3 / 4.43 | 2.4, 5.5 | 0 / 0 |
+  | W6 | rate2 | 3970.7 / 3665.0 / 5359.4 | 727.6 / 675.7 / 1173.4 | **5.46** | 126.6 / 30.28 | 58.2 / 5.27 | 2.2, 5.7 | 0 / 0 |
+  | W6 | rate2.5 | 4332.8 / 4103.3 / 5674.5 | 1184.8 / 721.5 / 3284.8 | **3.66** | 132.0 / 33.08 | 237.6 / 7.46 | 0.6, 4.4 | 0 / 0 |
+  | W6 | rate3 | 4834.7 / 4619.0 / 6184.3 | 853.9 / 751.9 / 1359.9 | **5.66** | 146.2 / 36.93 | 64.9 / 6.21 | 2.3, 5.9 | 0 / 0 |
+  latency ratio range 3.25 (W2 c4) - 5.68 (W3 isl2048-osl32)
+
+    **End-to-end latency ratio 3.25-5.68**; ITL 3.2-5.9x (Stage 7: 4.7-10.7x), TTFT up to 12.2x (W5, queued prefills)
+  - Reading: the decode step at batch 1 fell 26 % (4B, 12.2 -> 9.0 ms) and 16 % (30B, 19.5 -> 16.4 ms). Part 4 (3x) is met
+    for Qwen3-4B only at low load (W1, W2 c1 / c4, W6) and not for Qwen3-30B-A3B. What remains for 4B: ITL 2.3-3.6x (9.0 ms
+    against vLLM's 3.35 ms at batch 1) and TTFT at high concurrency (no chunked prefill); for 30B the MoE kernels (route
+    kernel, Stage 6 nsys) and the same prefill queueing
+- Results in `build/aiperf/ours-full-Qwen3-4B/`, `ours-full-Qwen3-30B-A3B/`, `vllm-Qwen3-4B/`, `vllm-Qwen3-30B-A3B/`,
+  `ours-full-yarn-Qwen3-4B/sweep/` (not committed)
+
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
   still describes week_07 (H100, `week7-hf-cache`, `benchmark/aiperf_results.md`)
@@ -1045,6 +1147,8 @@ Status values: Not started / In progress / PR opened / Merged.
   YaRN table (32768 × 4.0625 = 133120); the factor is not in the professor's assignment, 4.0 was the Qwen3 model-card value
 - Stage 0: the 128K workload is a new entry of the existing `aiperf_common.WORKLOADS`, run by the existing AIPerf scripts (no new script)
 - Stage 3 (user decision): a generation divergence whose HF top1 − top2 gap is exactly `NEAR_TIE` is a near tie: `compare_generation` accepts `gap <= NEAR_TIE` (was `<`), NEAR_TIE stays 0.5, messages say "at most 0.5", CLAUDE.md rule "below or equal to"; evidence (40K step 7) in the `NEAR_TIE` comment of `server/test_inputs.py` and in the Stage 3 output. Other tests not rerun (the change only accepts more cases); README.md (week_07's, unchanged until the documentation stage) still says "below"
+- Stage 16: decode tiles from a measured sweep (bitwise-equal outputs), `linear_kernel` by output width, fused q / k / v
+  launch for decode reading the three weights (no load-time stacking: `server/` was out of scope)
 - Stage 15: expert parallelism for any K from 1 to 8 with contiguous expert ranges whose sizes differ by at most one (the
   first 128 mod K ranks hold one more); K dividing 128 unchanged
 - Stage 6 (user decisions): L of MoE models accepts a step over the limit when, at its position or an earlier position of

@@ -461,9 +461,7 @@ inline void launch_qkv(const bf16* x, const bf16* q_w, const bf16* k_w, const bf
                        int tokens, int hidden, int q_heads, int kv_heads, int head_dim, float eps, Rope rope) {
     int q_dim = q_heads * head_dim;
     int kv_dim = kv_heads * head_dim;
-    launch_linear(x, q_w, q, tokens, q_dim, hidden);
-    launch_linear(x, k_w, k, tokens, kv_dim, hidden);
-    launch_linear(x, v_w, v, tokens, kv_dim, hidden);
+    launch_qkv_linear(x, q_w, k_w, v_w, q, k, v, tokens, q_dim, kv_dim, hidden);
     launch_rmsnorm(q, q_norm_w, q_tmp, tokens * q_heads, head_dim, eps);
     launch_rmsnorm(k, k_norm_w, k_tmp, tokens * kv_heads, head_dim, eps);
     launch_rope(q_tmp, positions, q, tokens, q_heads, head_dim, rope);

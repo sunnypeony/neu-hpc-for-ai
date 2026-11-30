@@ -362,12 +362,13 @@ inline MoeScratch moe_scratch(const Moe& moe, int tokens, int hidden) {
     return w;
 }
 
-// Grouped tiles: 32 x 16 x 64 (HMMA, as the decode linear tiles) while the experts average fewer than 128 rows, else
+// Grouped tiles: 32 x 64 x 64 (HMMA; final Stage 16 decode sweep at 1-32 rows per expert: 1.9x (gate_up) and 2.5x (down)
+// faster than Stage 6's 32 x 16 x 64, outputs bitwise equal) while the experts average fewer than 128 rows, else
 // 128 x 128 x 64 (as the prefill linear tiles).
 template <typename Launch>
 inline void with_moe_tiles(long long assignments, int num_experts, Launch&& launch) {
     if (assignments < 128LL * num_experts) {
-        launch(LinearTiles<32, 16, LINEAR_BK>{});
+        launch(LinearTiles<32, 64, LINEAR_BK>{});
     } else {
         launch(LinearTiles<128, 128, LINEAR_BK>{});
     }
