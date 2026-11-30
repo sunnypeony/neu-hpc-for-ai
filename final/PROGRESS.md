@@ -35,8 +35,8 @@ Status values: Not started / In progress / PR opened / Merged.
 | 15 | final-stage-15-any-k | Expert parallelism for any K from 1 to 8 | [#48](https://github.com/sunnypeony/neu-hpc-for-ai/pull/48) | Merged |
 | 16 | final-stage-16-decode-gemm | Decode matrix-multiplication tiles, fused q / k / v (Part 4) | [#51](https://github.com/sunnypeony/neu-hpc-for-ai/pull/51) | Merged |
 | 17 | final-stage-17-route | Part 4 gap table; parallel MoE route kernels | [#49](https://github.com/sunnypeony/neu-hpc-for-ai/pull/49) | Merged |
-| 18 | final-stage-18-ep-nosync | No-sync expert-parallel exchange (experiment) | [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) | PR opened (not in `final` at Stage 19) |
-| 19 | final-stage-19-final-numbers | Final Part 4 measurement and documentation | [#52](https://github.com/sunnypeony/neu-hpc-for-ai/pull/52) | PR opened (K = 2 pending) |
+| 18 | final-stage-18-ep-nosync | No-sync expert-parallel exchange (experiment) | [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) | Experiment, not merged (recorded through session B's docs PR) |
+| 19 | final-stage-19-final-numbers | Final Part 4 measurement and documentation | [#52](https://github.com/sunnypeony/neu-hpc-for-ai/pull/52) | PR opened |
 
 ## Pending decisions (open at Stage 13) and what was done in their absence
 - P1 (whether Part 4's "any workload" includes Qwen3-30B-A3B and multi-GPU configurations): Part 4 was not attempted; the
@@ -1182,9 +1182,44 @@ Status values: Not started / In progress / PR opened / Merged.
   TTFT 29538.3 ms (2.8x), ITL 15.280 ms (1.9x, was 18.258 at Stage 4), request latency 33434.8 ms (vLLM 12654 ms: 2.64x);
   prefill forwards 28905-28942 ms, decode steps mean 15.05 ms; 0 errors. Row added to `benchmark/weekly_report.md`.
   Qwen3-4B W1-W6: Stage 16's numbers stand (Stage 17 does not touch the dense path)
-- Step 3, Qwen3-30B-A3B at K = 2: **pending**. PR #50 (Stage 18) is not in `final` (its last commit marks the batch 8-16
-  regression as an experiment, not to be merged); the run waits for the user's word on it. Stage 17's K = 2 numbers (before
-  Stage 16's tiles) were 3.37-4.94x
+- Step 3, Qwen3-30B-A3B at K = 2 (user: PR #50 / Stage 18 is not merged and will not be; it is recorded as an experiment through
+  a separate docs PR from session B). On `final` f664d83 (Stages 16 and 17): `modal_dp_server --k 2 --max-batch-size 32
+  --num-kv-blocks 1088`, through the load balancer; vLLM DP 2 + EP on two H200 (`modal_vllm_aiperf --gpus 2`) rerun the
+  same day (2026-11-30). W6 at 1, 2, 2.5, 3 req/s. All runs exit 0, 0 errors. Request latency avg / p99 (ms), TTFT / ITL avg
+  (ms); **cells above 3x bold and marked ⚠**:
+
+  | Workload | Config | Ours latency | vLLM 2 x H200 latency | Ratio avg | Ratio p99 | Ours TTFT / ITL | vLLM TTFT / ITL | Errors ours / vLLM |
+  |---|---|---|---|---|---|---|---|---|
+  | W1 | isl128 | 2255 / 2358 | 668 / 691 | **3.38** ⚠ | **3.41** ⚠ | 35.9 / 17.47 | 31.8 / 5.01 | 0 / 0 |
+  | W1 | isl512 | 2227 / 2509 | 669 / 680 | **3.33** ⚠ | **3.69** ⚠ | 50.8 / 17.14 | 31.3 / 5.03 | 0 / 0 |
+  | W1 | isl2048 | 2304 / 2568 | 741 / 746 | **3.11** ⚠ | **3.44** ⚠ | 125.0 / 17.16 | 96.9 / 5.08 | 0 / 0 |
+  | W2 | c1 | 2298 / 2713 | 667 / 673 | **3.44** ⚠ | **4.03** ⚠ | 51.1 / 17.70 | 30.1 / 5.02 | 0 / 0 |
+  | W2 | c4 | 2811 / 3452 | 917 / 939 | **3.07** ⚠ | **3.68** ⚠ | 123.1 / 21.17 | 120.8 / 6.27 | 0 / 0 |
+  | W2 | c8 | 3002 / 3149 | 1004 / 1034 | 2.99 | **3.05** ⚠ | 170.1 / 22.30 | 137.6 / 6.82 | 0 / 0 |
+  | W2 | c16 | 3366 / 3457 | 1113 / 1135 | **3.02** ⚠ | **3.05** ⚠ | 280.2 / 24.30 | 171.1 / 7.42 | 0 / 0 |
+  | W2 | c32 | 4032 / 4094 | 1256 / 1278 | **3.21** ⚠ | **3.20** ⚠ | 385.4 / 28.72 | 214.1 / 8.21 | 0 / 0 |
+  | W3 | isl2048-osl32 | 1265 / 1325 | 414 / 426 | **3.05** ⚠ | **3.11** ⚠ | 520.0 / 24.05 | 185.5 / 7.39 | 0 / 0 |
+  | W3 | isl128-osl512 | 11208 / 11298 | 3449 / 3535 | **3.25** ⚠ | **3.20** ⚠ | 99.5 / 21.74 | 49.4 / 6.65 | 0 / 0 |
+  | W4 | osl256-std128 | 5598 / 10237 | 2189 / 4165 | 2.56 | 2.46 | 87.8 / 22.68 | 111.6 / 8.52 | 0 / 0 |
+  | W5 | isl1024-osl256-c32 | 8089 / 8253 | 2585 / 2710 | **3.13** ⚠ | **3.05** ⚠ | 811.4 / 28.55 | 306.7 / 8.94 | 0 / 0 |
+  | W6 | rate1 | 2687 / 3198 | 817 / 1791 | **3.29** ⚠ | 1.79 | 63.2 / 20.66 | 77.4 / 5.83 | 0 / 0 |
+  | W6 | rate2 | 3268 / 5215 | 928 / 1522 | **3.52** ⚠ | **3.43** ⚠ | 92.3 / 25.01 | 66.9 / 6.78 | 0 / 0 |
+  | W6 | rate2.5 | 3322 / 4352 | 1012 / 1694 | **3.28** ⚠ | 2.57 | 73.6 / 25.59 | 71.3 / 7.41 | 0 / 0 |
+  | W6 | rate3 | 3485 / 4210 | 1063 / 1871 | **3.28** ⚠ | 2.25 | 73.1 / 26.87 | 75.9 / 7.77 | 0 / 0 |
+
+  - Range 2.56 (W4) - 3.52 (W6 2 req/s); 14 / 16 above 3x in the average (Stage 17: 3.37-4.94x, all above; Stage 18's
+    experiment: 3.43-4.68x)
+  - decode step per rank (step log median, ms, steps): 1: 14.49 (22982), 2: 16.70 (6133), 4: 18.34 (8108), 8: 20.80 (1364),
+    16: 24.62 (3795); idle rank's empty forwards: decode 14.10 ms, prefill 41.39 ms. One GPU: 11.2 at batch 1
+  - at W2 c1 the engine core's iteration is 15.1 ms (step 14.5 ms) and AIPerf's ITL 17.5 ms; one GPU: iteration 11.45 ms,
+    ITL 11.42 ms. The 2.4 ms is between the engine core and the client (API server, load balancer); not broken down further
+  - prefill share: W1 2.2-5.4 %, W2 c1-c32 2.2 / 4.2 / 5.9 / 8.6 / 13.3 %, W3 46.8 % (isl2048-osl32) / 0.7 %, W4 2.9 %, W5
+    12.6 %, W6 3.9-6.6 %
+  - causes (README): the batch-1 step is 3.3 ms above one GPU (two expert exchanges and the per-layer host synchronization
+    per MoE layer, lock step), the API / load-balancer path, and the whole-prefill stalls. Stage 18's finding: the per-layer
+    host synchronization remains; removing it needs the expert kernels to loop over tiles, because launching them on an
+    upper-bound grid costs more than the synchronization at medium batch (+1.65 ms `moe_down`, +0.57 ms `moe_gate_up` per
+    48 layers at 16 tokens per rank, ~2 ms per decode step at batch 8-16)
 - Step 4, README section 5 "Part 4": one table of avg / p99 ratios for Qwen3-4B, 30B one GPU and K = 2, plus the weekly 128K;
   the configurations meeting 3x and the measured causes. Prefill share of each run (time in prefill steps / all steps, from
   the step logs; mean decode batch):
@@ -1231,8 +1266,8 @@ Status values: Not started / In progress / PR opened / Merged.
     3.73 ms, 3.0x); W6, the whole-prefill stalls of Poisson arrivals (ITL 15.8-21.9 ms against 13.0-18.3 ms decode steps at
     batch 2-8). At medium batch the MoE expert kernels are within 3x (2.7x at batch 8 and 32): **this differs from the
     expected cause** (medium-batch MoE expert kernels); no per-kernel breakdown was taken in this stage
-- **Part 4 is not met**: 9 / 16 Qwen3-4B and 6 / 16 Qwen3-30B-A3B (one GPU) configurations are above 3x in the average; the
-  weekly 128K meets it (2.64x)
+- **Part 4 is not met**: 9 / 16 Qwen3-4B, 6 / 16 Qwen3-30B-A3B one-GPU and 14 / 16 K = 2 configurations are above 3x in
+  the average; the weekly 128K meets it (2.64x)
 
 ## Important decisions
 - Stage 0: the copied `README.md` (week_07's) is left unchanged until the documentation stage (as week_07 did with week_04_05's README); it
@@ -1261,7 +1296,8 @@ Status values: Not started / In progress / PR opened / Merged.
 - Stage 6: for MoE models L is a sanity check under router flips (all 5 steps over the limit accepted by the router
   near-tie rule); the strict check is the MoE module test. `moe_route_kernel` STACK 2016 (smaller steps hang nvcc), 33 % of the MoE kernel
   time in a 512-token prefill and 54 % in decode; `moe_gate_up_kernel<128, 128, 64>` STACK 512
-- Stage 19: Part 4 not met (README section 5, Part 4); Qwen3-30B-A3B K = 2 final run pending on PR #50 (Stage 18)
+- Stage 19: Part 4 not met (README section 5, Part 4). Removing the per-layer host synchronization of the expert exchange
+  needs grouped expert kernels that loop over tiles (Stage 18)
 - Our server's 128K TTFT is 11.7x and ITL 27.2x of vLLM after Stage 1 (Stage 0: no first token within 1 hour); the remaining causes
   are in `benchmark/slowdown_analysis.md` (C4, C5, C7)
 - Stage 4: the weekly 128K is now within 10x of vLLM (TTFT 2.8x, ITL 2.3x) and W1-W6 too (TTFT 1.0-3.8x, ITL 3.1-4.2x). The decode step

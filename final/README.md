@@ -270,31 +270,33 @@ reaches 0.26x of vLLM's single GPU at c128.
 Metric: AIPerf request latency, ours / vLLM, average and p99; **cells above 3x bold and marked ⚠**. Code at `final`
 f664d83 (Stages 16 and 17 merged). Qwen3-4B: Stage 16's runs (2026-11-30; Stage 17 does not touch the dense path),
 `full --max-batch-size 32 --num-kv-blocks 6400`. Qwen3-30B-A3B on one H200: Stage 19's runs (2026-11-30), `full
---max-batch-size 32 --num-kv-blocks 1088`. vLLM 0.32.0 on one H200, same-day runs of Stage 16. All runs 0 errors.
+--max-batch-size 32 --num-kv-blocks 1088`. Qwen3-30B-A3B at K = 2: Stage 19's runs (2026-11-30) through the load
+balancer (`server/dp_launch.py`, same flags per engine core) against vLLM DP 2 + EP on two H200 run the same day. vLLM 0.32.0
+on one H200: same-day runs of Stage 16. All runs 0 errors.
 
 | Workload | Configuration | 4B avg | 4B p99 | 30B 1 GPU avg | 30B 1 GPU p99 | 30B K = 2 avg | 30B K = 2 p99 |
 |---|---|---|---|---|---|---|---|
-| W1 | isl128 | 2.79 | 2.90 | **3.01** ⚠ | **3.03** ⚠ | pending | pending |
-| W1 | isl512 | 2.72 | 2.75 | **3.04** ⚠ | **3.12** ⚠ | pending | pending |
-| W1 | isl2048 | 2.74 | 2.83 | 2.91 | 2.83 | pending | pending |
-| W2 | c1 | 2.78 | 2.91 | **3.02** ⚠ | **3.02** ⚠ | pending | pending |
-| W2 | c4 | 2.83 | 2.83 | 2.30 | 1.17 | pending | pending |
-| W2 | c8 | **3.10** ⚠ | **3.12** ⚠ | 2.63 | 2.63 | pending | pending |
-| W2 | c16 | **3.35** ⚠ | **3.30** ⚠ | 2.80 | 2.78 | pending | pending |
-| W2 | c32 | **3.54** ⚠ | **3.52** ⚠ | 2.78 | 2.64 | pending | pending |
-| W3 | isl2048-osl32 | **3.05** ⚠ | **3.01** ⚠ | 2.91 | 2.87 | pending | pending |
-| W3 | isl128-osl512 | **3.26** ⚠ | **3.31** ⚠ | 2.88 | 2.88 | pending | pending |
-| W4 | osl256-std128 | **3.36** ⚠ | **3.40** ⚠ | 2.60 | 2.59 | pending | pending |
-| W5 | isl1024-osl256-c32 | **3.53** ⚠ | **3.55** ⚠ | 2.95 | 2.83 | pending | pending |
-| W6 | 4B 0.5 / 30B 1 req/s | 2.26 | 1.14 | **3.41** ⚠ | **3.04** ⚠ | pending | pending |
-| W6 | 4B 1 / 30B 2 req/s | 2.42 | 1.58 | **3.40** ⚠ | 2.97 | pending | pending |
-| W6 | 4B 1.5 / 30B 2.5 req/s | 2.64 | 1.76 | 2.38 | 1.17 | pending | pending |
-| W6 | 4B 2 / 30B 3 req/s | 2.78 | 2.92 | **3.34** ⚠ | 2.79 | pending | pending |
+| W1 | isl128 | 2.79 | 2.90 | **3.01** ⚠ | **3.03** ⚠ | **3.38** ⚠ | **3.41** ⚠ |
+| W1 | isl512 | 2.72 | 2.75 | **3.04** ⚠ | **3.12** ⚠ | **3.33** ⚠ | **3.69** ⚠ |
+| W1 | isl2048 | 2.74 | 2.83 | 2.91 | 2.83 | **3.11** ⚠ | **3.44** ⚠ |
+| W2 | c1 | 2.78 | 2.91 | **3.02** ⚠ | **3.02** ⚠ | **3.44** ⚠ | **4.03** ⚠ |
+| W2 | c4 | 2.83 | 2.83 | 2.30 | 1.17 | **3.07** ⚠ | **3.68** ⚠ |
+| W2 | c8 | **3.10** ⚠ | **3.12** ⚠ | 2.63 | 2.63 | 2.99 | **3.05** ⚠ |
+| W2 | c16 | **3.35** ⚠ | **3.30** ⚠ | 2.80 | 2.78 | **3.02** ⚠ | **3.05** ⚠ |
+| W2 | c32 | **3.54** ⚠ | **3.52** ⚠ | 2.78 | 2.64 | **3.21** ⚠ | **3.20** ⚠ |
+| W3 | isl2048-osl32 | **3.05** ⚠ | **3.01** ⚠ | 2.91 | 2.87 | **3.05** ⚠ | **3.11** ⚠ |
+| W3 | isl128-osl512 | **3.26** ⚠ | **3.31** ⚠ | 2.88 | 2.88 | **3.25** ⚠ | **3.20** ⚠ |
+| W4 | osl256-std128 | **3.36** ⚠ | **3.40** ⚠ | 2.60 | 2.59 | 2.56 | 2.46 |
+| W5 | isl1024-osl256-c32 | **3.53** ⚠ | **3.55** ⚠ | 2.95 | 2.83 | **3.13** ⚠ | **3.05** ⚠ |
+| W6 | 4B 0.5 / 30B 1 req/s | 2.26 | 1.14 | **3.41** ⚠ | **3.04** ⚠ | **3.29** ⚠ | 1.79 |
+| W6 | 4B 1 / 30B 2 req/s | 2.42 | 1.58 | **3.40** ⚠ | 2.97 | **3.52** ⚠ | **3.43** ⚠ |
+| W6 | 4B 1.5 / 30B 2.5 req/s | 2.64 | 1.76 | 2.38 | 1.17 | **3.28** ⚠ | 2.57 |
+| W6 | 4B 2 / 30B 3 req/s | 2.78 | 2.92 | **3.34** ⚠ | 2.79 | **3.28** ⚠ | 2.25 |
 | weekly | 128K in / 256 out, YaRN, c1 (Qwen3-4B) | 2.64 | — | | | | |
 
 The weekly row is the request latency of the Stage 19 run (33434.8 ms, 3 requests) against vLLM's 2026-11-09 run (12654 ms);
-TTFT 2.8x, ITL 1.9x (weekly table above). The K = 2 column waits for Stage 18 (PR #50); Stage 17's K = 2 numbers (before
-Stage 16's decode tiles) were 3.4-4.9x on every configuration (PROGRESS.md, Stage 17).
+TTFT 2.8x, ITL 1.9x (weekly table above). Stage 18's no-sync exchange (PR #50) is an experiment and is not in
+these numbers.
 
 **Which configurations meet 3x**:
 - Qwen3-4B: W1 (all three), W2 c1 and c4, W6 (all four rates) and the weekly 128K. Above 3x: W2 c8 / c16 / c32 (3.10 /
@@ -303,7 +305,10 @@ Stage 16's decode tiles) were 3.4-4.9x on every configuration (PROGRESS.md, Stag
   Above 3x: W1 isl128 / isl512 and W2 c1 (3.01-3.04 avg, up to 3.12 p99) and W6 at 1, 2 and 3 req/s (3.34-3.41 avg; p99
   3.04 at 1 req/s). vLLM's W2 c4 and W6 2.5 req/s runs have a TTFT tail (its p99 1754 and 3285 ms), which makes those two
   ratios low.
-- **Part 4 is not met**: 9 of the 16 Qwen3-4B configurations and 6 of the 16 Qwen3-30B-A3B ones are above 3x in the average.
+- Qwen3-30B-A3B at K = 2: W2 c8 (2.99 avg) and W4 (2.56 avg, 2.46 p99); p99 also W6 at 1, 2.5 and 3 req/s. Above 3x: the
+  other 14 configurations, 3.02-3.52 avg (W2 c1 3.44, W6 2 req/s 3.52). Stage 17's K = 2 run was 3.37-4.94x.
+- **Part 4 is not met**: in the average, 9 of the 16 Qwen3-4B configurations, 6 of the 16 Qwen3-30B-A3B ones on one GPU and
+  14 of the 16 at K = 2 are above 3x.
 
 **Measured causes of the cells above 3x** (decode step medians from the server's step log, prefill share = time in prefill
 steps / time in all steps of the run):
@@ -312,6 +317,7 @@ steps / time in all steps of the run):
 |---|---|---|---|
 | Qwen3-4B decode step (ms) / vLLM ITL at W2 c1, c8, c32 | 9.0 / 3.38 = 2.7 | 11.2 / 3.61 = 3.1 | 16.6 / 4.77 = 3.5 |
 | Qwen3-30B-A3B decode step (ms) / vLLM ITL at W2 c1, c8, c32 | 11.2 / 3.73 = 3.0 | 18.3 / 6.66 = 2.7 | 27.1 / 10.05 = 2.7 |
+| Qwen3-30B-A3B K = 2, decode step per rank (ms) / vLLM 2 GPU ITL at W2 c1, c16, c32 (batch 1, 8, 16 per rank) | 14.5 / 5.02 = 2.9 | 20.8 / 7.42 = 2.8 | 24.6 / 8.21 = 3.0 |
 
 - **Qwen3-4B at higher concurrency (W2 c8-c32, W3, W4, W5)**: our decode step grows from 9.0 to 16.6 ms between batch 1 and
   32, vLLM's ITL only from 3.4 to 4.8 ms, so the dense decode step itself is 3.1-3.5x from batch 8 on. On top of it,
@@ -326,6 +332,18 @@ steps / time in all steps of the run):
   (the mean decode batch of those runs is 2.1-6.3): each arrival's whole prefill stalls the running decodes (prefill share 5.8-12.5 %),
   and vLLM's chunked prefill keeps its ITL at 4.4-6.2 ms. The TTFT ratios are 1.1-1.4 (except 0.3 at 2.5 req/s, vLLM's
   tail run); the gap is in the decode phase.
+- **Qwen3-30B-A3B at K = 2 (14 of 16 above 3x)**: the per-rank decode step is 14.5 ms at batch 1, 3.3 ms above one GPU's
+  11.2 ms: the two expert exchanges per MoE layer and the per-layer host synchronization (the counts are copied to the host
+  to size the dispatch and to build the tile table). The ranks run in lock step, and an idle rank's empty decode forward
+  takes 14.1 ms. AIPerf's ITL (17.5 ms at W2 c1) is a further 2.4 ms above the engine core's iteration (15.1 ms): the path
+  from the engine core through the API server and the load balancer, which K = 1's single-process server does not have
+  (ITL 11.4 ms = its iteration). Prefills stall the decodes as on one GPU (prefill share 8.6 / 13.3 % at W2 c16 / c32, 12.6 %
+  at W5, 46.8 % at W3 isl2048-osl32). **Stage 18 (PR #50, an experiment, not merged)** removed the host synchronization
+  with padded per-peer slots and an upper-bound grid for the grouped expert kernels. That saved 1.3 ms per decode step at
+  batch 1 but cost about 2 ms at batch 8-16 per rank: on the upper-bound grid, `moe_down` and `moe_gate_up` took +1.65 and
+  +0.57 ms per 48 layers at 16 tokens per rank (nsys). The synchronization therefore remains. Removing it needs the expert
+  kernels to loop over tiles (a grid sized to the GPU, each CTA taking tiles until the device-side tile count), because
+  launching them on an upper-bound grid costs more than the synchronization at medium batch.
 
 ### Part 5: process architecture (Stages 11, 9, 10)
 
@@ -384,7 +402,8 @@ Stage 7a W1-W5 runs were made with the collectors enabled.
   4.7-5.3x), and long queued prompts give W2 c32 / W5 TTFT above 10x. After Stages 16 and 17 the W6 ITL is 3.5-3.6x
   (Part 4).
 - **Part 4 (3x of vLLM) is not met** (section 5, Part 4): request latency 2.26-3.54x for Qwen3-4B (9 of 16 configurations
-  above 3x), 2.30-3.41x for Qwen3-30B-A3B on one GPU (6 of 16 above 3x); the weekly 128K is 2.64x.
+  above 3x), 2.30-3.41x for Qwen3-30B-A3B on one GPU (6 of 16 above 3x), 2.56-3.52x at K = 2 (14 of 16 above 3x); the weekly 128K
+  is 2.64x.
 - **Tolerances**: TOL is one power of two above the smallest admissible one in several classes (RMSNorm, RoPE with and
   without YaRN, `Qwen3Attention`, `Qwen3Attention+cache`, `Qwen3DecoderLayer`, `Qwen3ForCausalLM`, `Qwen3MoeSparseMoeBlock`),
   and the MoE decoder layer / model classes reuse the dense TOLs without their own derivation (`CLAUDE.md`).
