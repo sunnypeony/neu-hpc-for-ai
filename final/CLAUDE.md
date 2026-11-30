@@ -82,6 +82,10 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   per configuration the AIPerf summaries (`profile_export_aiperf.json` / `.csv`), the gzipped server log of the run and `run.txt` (requests,
   seconds, exit status) are copied to `build/aiperf/<server>-<model>/<workload>/<configuration>/` (not committed; only the summaries are brought
   back so the Modal function result stays small)
+- vLLM on Qwen3-30B-A3B (final Stage 7a): one H200 as above; two H200 (`modal_vllm_aiperf.py --gpus 2`, `gpu="H200:2"`) with
+  `--data-parallel-size 2 --enable-expert-parallel` (TP 1, vLLM 0.32.0 `docs/serving/expert_parallel_deployment.md` "Single Node
+  Deployment"; all-to-all backend default `allgather_reducescatter`, 64 of the 128 experts per GPU); `--workload-name` takes several
+  workloads separated by commas (one vLLM start); results in `build/aiperf/vllm-Qwen3-30B-A3B/` and `build/aiperf/vllm-dp2ep-Qwen3-30B-A3B/`
 - Using the modal client in a cloud session (through an HTTPS proxy) requires `pip install 'modal[api-proxy-support]'`
 
 ## Workflow (every module follows this process)

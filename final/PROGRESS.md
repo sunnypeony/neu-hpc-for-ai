@@ -935,3 +935,66 @@ Status values: Not started / In progress / PR opened / Merged.
   Negative check (temporary edit, not committed: the CPU expectation of "is" with gate 1.75): worker 0 prints MISMATCH and the local
   `modal run` exits with 1
 - Image regression: `modal run -m modal_jobs.modal_rmsnorm` on the image with the new layer passes 22 / 22 (max_abs_err 6.25e-02, as before)
+
+## vLLM baselines for Qwen3-30B-A3B (Stage 7a / 10a)
+- Branch `final-stage-7a-vllm-moe` from `final` at e3c8010, PR to `final`; status: PR opened. vLLM only; our MoE server (Stage 6)
+  will run the same workloads later. The stage table is left for the merge
+- Configurations (vLLM 0.32.0, AIPerf 0.13.0, 2026-11-29/30, Modal, `--max-model-len 4096 --no-enable-prefix-caching`, other defaults):
+  - Single GPU: `Qwen/Qwen3-30B-A3B` on one H200 (`modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-30B-A3B
+    --workload-name W1,W2,W3,W4,W5`). Weights 56.88 GiB, KV cache 68.81 GiB = 751,584 tokens
+  - Two GPUs, DP 2 + EP (`... --gpus 2`: `gpu="H200:2"`, `--data-parallel-size 2 --enable-expert-parallel`, TP 1, flags from
+    vLLM 0.32.0 `docs/serving/data_parallel_deployment.md` and `expert_parallel_deployment.md` "Single Node Deployment"). Startup log:
+    `Defaulting api_server_count to data_parallel_size (2)`; `Started DP Coordinator process`; engine cores `EngineCore_DP0` /
+    `EngineCore_DP1`; `rank 0 in world size 2 is assigned as DP rank 0, ... TP rank 0, ETP rank 0, EP rank 0`; workers
+    `Worker_DP0_EP0` / `Worker_DP1_EP1`; `Using AgRsAll2AllManager all2all manager` (the default `allgather_reducescatter`);
+    `[EP Rank 0/2] Expert parallelism is enabled. Expert placement strategy: linear. Local/global number of experts: 64/128`
+    (only rank 0 logs it; linear placement gives rank 1 experts 64-127); `Using TritonExperts MoE backend`; weights 29.88 GiB
+    per GPU, KV cache 1,039,712 tokens per DP rank
+  - Checkpoint: vLLM loads `revision=main`, which was commit `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39` when it was downloaded
+    into the `final-hf-cache` Volume (2026-11-29); our server should load the same commit for a like-for-like comparison
+- Workloads W1-W5 of `aiperf_common.WORKLOADS` unchanged (W6 left out until our server's capacity on this model is known); every
+  configuration exit 0, 0 errors. Summaries in `build/aiperf/vllm-Qwen3-30B-A3B/` and `build/aiperf/vllm-dp2ep-Qwen3-30B-A3B/` (not committed)
+- Single H200:
+
+  | Workload | Configuration | TTFT avg / p50 / p99 (ms) | ITL avg / p50 / p99 (ms) | Output tok/s | Req/s | Errors |
+  |---|---|---|---|---|---|---|
+  | W1 | isl128 | 19.7 / 19.3 / 26.0 | 3.718 / 3.716 / 3.750 | 259.0 | 2.023 | 0 |
+  | W1 | isl512 | 25.2 / 25.0 / 28.8 | 3.759 / 3.752 / 3.844 | 253.4 | 1.981 | 0 |
+  | W1 | isl2048 | 65.9 / 65.4 / 74.6 | 3.815 / 3.815 / 3.839 | 231.7 | 1.811 | 0 |
+  | W2 | c1 | 25.4 / 24.9 / 33.4 | 3.754 / 3.751 / 3.801 | 253.8 | 1.985 | 0 |
+  | W2 | c4 | 69.9 / 68.3 / 82.2 | 5.370 / 5.333 / 5.590 | 678.9 | 5.307 | 0 |
+  | W2 | c8 | 245.5 / 88.4 / 781.8 | 6.928 / 6.683 / 10.513 | 907.9 | 7.094 | 0 |
+  | W2 | c16 | 160.2 / 163.4 / 182.0 | 8.114 / 8.082 / 8.697 | 1715.7 | 13.409 | 0 |
+  | W2 | c32 | 190.4 / 184.2 / 280.2 | 10.377 / 10.422 / 10.869 | 2708.0 | 21.164 | 0 |
+  | W3 | isl2048-osl32 | 228.2 / 237.9 / 298.3 | 8.460 / 8.227 / 11.798 | 518.7 | 16.226 | 0 |
+  | W3 | isl128-osl512 | 79.4 / 74.6 / 95.9 | 6.988 / 7.007 / 7.090 | 1120.5 | 2.188 | 0 |
+  | W4 | osl256-std128 | 71.4 / 66.6 / 92.1 | 7.614 / 7.806 / 8.302 | 936.1 | 3.835 | 0 |
+  | W5 | isl1024-osl256-c32 | 328.0 / 335.0 / 563.1 | 10.886 / 10.828 / 11.663 | 2633.6 | 10.291 | 0 |
+
+  W2 c8 has a TTFT tail in this run (p99 781.8 ms, avg 245.5 ms against p50 88.4 ms; ITL and throughput in line). Rerun 3 times
+  (`--workload-name W2 --only c8 --repeat 3`, `W2/c8-r1..r3`): TTFT avg / p50 / p99 125.2 / 110.2 / 174.9, 167.7 / 159.2 / 268.9,
+  128.2 / 131.8 / 160.0 ms; ITL avg 6.820, 6.967, 7.008 ms; 1027.3, 967.0, 998.3 tok/s. The tail did not reproduce; use the
+  reruns for c8's TTFT
+- Two H200, DP 2 + EP:
+
+  | Workload | Configuration | TTFT avg / p50 / p99 (ms) | ITL avg / p50 / p99 (ms) | Output tok/s | Req/s | Errors |
+  |---|---|---|---|---|---|---|
+  | W1 | isl128 | 29.5 / 29.1 / 34.9 | 5.053 / 5.053 / 5.135 | 190.1 | 1.485 | 0 |
+  | W1 | isl512 | 31.4 / 29.9 / 46.6 | 5.062 / 5.056 / 5.152 | 189.1 | 1.477 | 0 |
+  | W1 | isl2048 | 98.9 / 98.6 / 106.4 | 5.122 / 5.117 / 5.187 | 170.3 | 1.331 | 0 |
+  | W2 | c1 | 30.3 / 29.7 / 36.7 | 5.065 / 5.069 / 5.140 | 189.5 | 1.481 | 0 |
+  | W2 | c4 | 94.1 / 105.6 / 202.0 | 6.219 / 6.381 / 6.828 | 577.3 | 4.511 | 0 |
+  | W2 | c8 | 103.5 / 114.1 / 146.0 | 6.732 / 6.532 / 7.429 | 1064.9 | 8.327 | 0 |
+  | W2 | c16 | 165.0 / 187.6 / 222.1 | 7.609 / 7.593 / 8.354 | 1802.5 | 14.085 | 0 |
+  | W2 | c32 | 193.0 / 222.2 / 288.8 | 8.938 / 8.941 / 10.255 | 3070.2 | 23.993 | 0 |
+  | W3 | isl2048-osl32 | 204.8 / 213.9 / 300.4 | 8.040 / 6.856 / 12.252 | 559.5 | 17.501 | 0 |
+  | W3 | isl128-osl512 | 51.8 / 49.8 / 92.9 | 6.695 / 6.690 / 6.803 | 1177.4 | 2.300 | 0 |
+  | W4 | osl256-std128 | 105.2 / 99.1 / 140.1 | 8.234 / 8.444 / 9.312 | 851.0 | 3.486 | 0 |
+  | W5 | isl1024-osl256-c32 | 305.5 / 276.7 / 402.8 | 9.857 / 10.085 / 11.323 | 2899.4 | 11.328 | 0 |
+
+- Reading: the model fits on one H200, so DP 2 + EP pays for the expert all-to-all (allgather / reduce-scatter in every MoE
+  layer) and the lock-step forwards of the two ranks: at concurrency 1 ITL is 5.05-5.12 ms against 3.72-3.82 ms on one GPU
+  (1.35x slower) and TTFT 1.2-1.5x higher. With more requests in flight it pulls ahead: W2 c32 3070.2 against 2708.0 tok/s (1.13x),
+  ITL 8.94 against 10.38 ms; W5 2899.4 against 2633.6 tok/s (1.10x); W2 c8 1064.9 against 907.9-1027.3. W4 is lower on two GPUs
+  (851.0 against 936.1 tok/s), likely because its 8 requests with spread output lengths leave small per-rank batches (not
+  investigated)

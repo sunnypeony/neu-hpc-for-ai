@@ -13,6 +13,12 @@ Run from final/:
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name W2 [--only c8] [--repeat 3] [--rates ...]
     modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-4B --workload-name long128k --yarn --max-model-len 131328 \
         [--allow-long-max-model-len]                                                     # weekly long-context measurement
+    modal run -m modal_jobs.modal_vllm_aiperf --model Qwen/Qwen3-30B-A3B --workload-name W1,W2,W3,W4,W5 [--gpus 2]
+
+--workload-name takes several workloads separated by commas, run one after another against the same vLLM server (their
+configuration names must differ). --gpus K > 1 runs vLLM on gpu="H200:K" with data parallelism K and expert parallelism
+(--data-parallel-size K --enable-expert-parallel, TP 1: vLLM 0.32.0 docs/serving/expert_parallel_deployment.md "Single Node
+Deployment"; all-to-all backend left at its default); results go to build/aiperf/vllm-dp<K>ep-<model>/<workload>/.
 """
 import json
 import os
@@ -38,16 +44,17 @@ vllm_image = (
 app = modal.App("final-vllm-aiperf", image=vllm_image)
 
 
-def vllm_command(model, max_model_len, yarn):
+def vllm_command(model, max_model_len, yarn, gpus):
     return (["vllm", "serve", model, "--port", str(PORT), "--dtype", "bfloat16", "--max-model-len", str(max_model_len),
-             "--seed", "0", "--no-enable-prefix-caching"] + (["--hf-overrides", json.dumps(YARN)] if yarn else []))
+             "--seed", "0", "--no-enable-prefix-caching"] + (["--hf-overrides", json.dumps(YARN)] if yarn else [])
+            + (["--data-parallel-size", str(gpus), "--enable-expert-parallel"] if gpus > 1 else []))
 
 
 @app.function(gpu=GPU, timeout=WORKLOAD_TIMEOUT, volumes={HF_HOME: hf_cache})
-def run(model, configs, max_model_len, yarn, allow_long):
+def run(model, configs, max_model_len, yarn, allow_long, gpus):
     subprocess.run(["vllm", "--version"])
     subprocess.run([AIPERF, "--version"])
-    command = vllm_command(model, max_model_len, yarn)
+    command = vllm_command(model, max_model_len, yarn, gpus)
     env = os.environ | ({"VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"} if allow_long else {})
     print(" ".join(command), flush=True)
     with open(SERVER_LOG, "w") as log:
@@ -66,7 +73,12 @@ def run(model, configs, max_model_len, yarn, allow_long):
 
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-0.6B", workload_name: str = "smoke", only: str = "", requests: int = 0, repeat: int = 1,
-         rates: str = "", max_model_len: int = 4096, yarn: bool = False, allow_long_max_model_len: bool = False):
-    configs = workload(workload_name, rates, only, requests, repeat)
-    results = run.remote(model, configs, max_model_len, yarn, allow_long_max_model_len)
-    raise SystemExit(save(results, f"vllm-{model.split('/')[-1]}/{workload_name}"))
+         rates: str = "", max_model_len: int = 4096, yarn: bool = False, allow_long_max_model_len: bool = False, gpus: int = 1):
+    names = workload_name.split(",")
+    configs = {name: workload(name, rates, only, requests, repeat) for name in names}
+    results = run.with_options(gpu=f"H200:{gpus}").remote(model, sum(configs.values(), []), max_model_len, yarn,
+                                                          allow_long_max_model_len, gpus)
+    server = f"vllm-dp{gpus}ep" if gpus > 1 else "vllm"
+    statuses = [save({c["name"]: results[c["name"]] for c in configs[name]}, f"{server}-{model.split('/')[-1]}/{name}")
+                for name in names if configs[name]]
+    raise SystemExit(max(statuses))
