@@ -227,6 +227,15 @@ Development may use Qwen/Qwen3-0.6B; the dense measurements use Qwen/Qwen3-4B.
   replay vs fp32, and state in which case and at which position each worst ratio occurs. TOL is set from the worst "replay vs HF" ratio.
   If "replay vs fp32" exceeds 2 times "HF vs fp32", find the cause first, then set TOL.
   The three ratios go into the handoff report and PROGRESS.md. Analysis scripts are not committed.
+- TOL convention as used (recorded in final Stage 13, not re-derived): TOL is a power of two at or above the worst "replay vs
+  HF" ratio. Where that ratio leaves a small margin to the smallest such power, TOL is one power higher; per the derivation
+  comments of the runners this is the case for: `Qwen3RMSNorm` (2^-7.11, TOL 2^-6), `Qwen3RotaryEmbedding` (2^-6.24, TOL
+  2^-5), `Qwen3RotaryEmbedding+yarn` (2^-6.22, TOL 2^-5), `Qwen3Attention` (2^-3.08, TOL 2^-2), `Qwen3Attention+cache`
+  (2^-4.19, TOL 2^-3), `Qwen3DecoderLayer` (2^-4.41, TOL 2^-3), `Qwen3ForCausalLM` (2^-3.10, TOL 2^-2) and
+  `Qwen3MoeSparseMoeBlock` (2^-4.09, TOL 2^-3). At the smallest power: `Qwen3MLP` (2^-5.27, 2^-5), `eager_attention_forward`
+  (2^-3.58, 2^-3), `Qwen3Attention+paged` (2^-3.86, 2^-3). `Qwen3MoeDecoderLayer` and `Qwen3MoeForCausalLM` (final Stage 6)
+  reuse the dense TOLs (2^-3, 2^-2) without their own derivation; the expert-parallel test (`tests/run_moe_ep.py`) uses
+  the MoE block's TOL
 
 ## Hard requirements
 - All model computation is done in our own CUDA Tile kernels (including kernels newly written or extended for this assignment);
