@@ -1570,7 +1570,7 @@ Status values: Not started / In progress / PR opened / Merged.
   **18 / 18** (same errors); `Qwen3DecoderLayer` 15 / 15 and `Qwen3MoeDecoderLayer` **4 / 4**; `Qwen3ForCausalLM` 10 / 10 and
   `Qwen3MoeForCausalLM` **4 / 4**; Qwen3-30B-A3B `full` phases ours + compare (HF references from the Volume): **D PASS**
   (ours / HF bf16 1.456, as Stage 6 / 9), **E PASS** 7 / 7, **L PASS** (5 steps over 2, all accepted by the router rule: the same
-  steps as Stage 6); test H at K = 2 **PASS** (23 / 23 checks, 11 / 13 requests per engine core; corrected in Stage 18: the count first given, 24, included the final summary line)
+  steps as Stage 6); test H at K = 2 **PASS** (24 / 24 checks, 11 / 13 requests per engine core)
 - Step 4, Qwen3-30B-A3B W1-W6 with request latency (Modal H200, 2026-11-30; one H200: `modal_server_aiperf --mode full
   --max-batch-size 32 --num-kv-blocks 1088`, as Stage 7; K = 2: `modal_dp_server --k 2`, same flags, as Stage 10; W6 at 1, 2,
   2.5, 3 req/s; vLLM from Stage 7a / 7 / 10). Every configuration exit 0, 0 errors. "Before" is the Stage 7 / Stage 10 run
@@ -1631,10 +1631,13 @@ Status values: Not started / In progress / PR opened / Merged.
     batch 1 against vLLM's 3.7 ms ITL; session A's decode tiles) and, for W6, the whole-prefill stalls (no chunked prefill)
 - Qwen3-4B was not rerun (no change to its code path in this stage)
 
-## Stage 18 output (expert-parallel exchange without a host synchronization per layer)
+## Stage 18 output (experiment, not to be merged: expert-parallel exchange without a host synchronization per layer)
 - Branch `final-stage-18-ep-nosync` from `final` at cd49df0 (Stage 17 merged), PR [#50](https://github.com/sunnypeony/neu-hpc-for-ai/pull/50) to `final`; status: PR opened. The stage table is left for the
   merge. Session A's expert GEMM tiles (`moe_gate_up_kernel`, `moe_down_kernel`, `with_moe_tiles`) are not changed (only
-  called). Stage 17's test H count is corrected above (23 checks, not 24)
+  called). **Result: an experiment, not merged** (follow-up below): faster at 1-4 tokens per rank, ~2 ms slower per decode
+  step at 8-16, and the cause (the upper-bound grid) cannot be removed without changing the grouped expert kernels
+- Correction to Stage 17: its test H at K = 2 has **23 / 23** checks (11 / 13 requests per engine core), not "24 / 24": that
+  count included the final `H PASS` summary line (test H has 23 checks, as in Stage 11)
 - Step 1, `launch_qwen3_moe_ep` (`kernels/moe_ep.cuh`): the two `cudaMemcpy` of the counts to the host and the four copies of
   the host-built tile table per MoE layer (Stage 9) are gone; the only host copies left in the forward are the per-iteration
   all-reduce of the wave loop. Design:
@@ -1705,3 +1708,29 @@ Status values: Not started / In progress / PR opened / Merged.
   - Possible next step (not done): choose per forward between this path and Stage 17's synchronized path by the host-known
     bound (e.g. padded for small cap, exact sizes above), so that large batches do not pay for the padding
 - Results in `build/aiperf/ours-dp2-Qwen3-30B-A3B/` (round B), `...-stage18a/` (round A), `...-stage17/` (not committed)
+- Follow-up (time-boxed): where the batch 8-16 regression goes. Scratch benchmark (not committed): 48 expert-parallel MoE
+  layers back to back with one synchronization (`launch_qwen3_moe_ep`, 30B shapes: 128 experts, hidden 2048, inter 768, top 8,
+  random weights), built against `final`'s (Stage 17) and this branch's `moe_ep.cuh`, two ranks on 2 H200, nsys of 3 steps
+  (rank 0, per step of 48 layers):
+
+  | | Stage 17, 16 tokens / rank | Stage 18, 16 tokens / rank | Difference | Stage 17, 1 token | Stage 18, 1 token |
+  |---|---|---|---|---|---|
+  | Wall time, 48 layers (no profiler) | 41.74 ms | 43.33 ms | **+1.6 ms** | 11.53 ms | 9.62 ms |
+  | `moe_down` (48 launches) | 18116 µs | 19767 µs | **+1651** | 1345 | 1691 |
+  | `moe_gate_up` (48) | 16427 µs | 17001 µs | **+574** | 1227 | 1412 |
+  | NCCL kernels (144) | 2016 µs | 3216 µs | +1200 | 4440 | 5404 |
+  | `ep_tiles` + `ep_pack` x 2 + `ep_offsets` (192 launches) | - | 762 µs | +762 | - | 405 |
+  | Host copies (96 D2H + 192 H2D) | 393 µs | 0 | -393 | 383 | 0 |
+  | GPU idle (span - busy) | 4130 µs | 1901 µs | -2229 | 4036 | 1087 |
+
+  - The 2 ms is mostly the **upper-bound grid** of the grouped expert kernels, not the padded traffic: at 16 tokens per
+    rank the bound is ceil(256 / 32) + min(128 segments, 256) = 136 tiles against about 81 non-empty segments (about 128
+    received rows over 128 (source, expert) segments), so about 55 extra tile rows x 128 column blocks (`down`) / 48
+    (`gate_up`) = about 7000 / 2600 extra CTAs per layer that start and exit; their cost (+1651 / +574 µs per step) follows
+    the 128 : 48 column ratio. NCCL time also grows (+1.2 ms; it includes waiting for the peer), and the four new kernels
+    add 0.76 ms; the removed host synchronization saves 2.6 ms (idle and copies). At 1 token the saving wins (-1.9 ms)
+  - Not fixable within the follow-up's limits: the tile count exists only on the device, `min(segments, rows)` is already
+    the tightest bound the host knows, and a tighter launch needs a change to the grouped kernels (e.g. a persistent loop
+    over tiles; session A's kernels). Merging the four small kernels would save at most their 0.4-0.8 ms
+  - Option for the user (not done): select the path per forward from the host-known cap: this no-sync path while the largest
+    per-rank token count is at most 4 (where it was faster: 15.33 against 16.60 ms at batch 1), Stage 17's exact path above
