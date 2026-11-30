@@ -13,8 +13,8 @@
 //      buffer (ep_pack_kernel), and every rank sends each peer cap rows and receives cap rows from each source into slot
 //      source x cap; within a slot the rows are ordered by local expert and only the first (received count) are valid;
 //   4. local experts: ep_tiles_kernel builds the grouped tile table of the received (source, expert) segments on the device
-//      from the received counts; the moe.cuh grouped gate_up / down kernels run with an upper-bound grid (cap x ranks rows,
-//      ranks x local segments) whose CTAs past the tile count exit at once;
+//      from the received counts; the moe.cuh grouped gate_up / down kernels run with an upper-bound grid
+//      (moe_max_tiles(ranks x cap rows, ranks x local segments)) whose CTAs past the tile count exit at once;
 //   5. combine: the results go back in the same padded layout (each source gets slot p with its rows in the order it sent
 //      them), ep_pack_kernel unpacks them into the permuted order, and moe_combine_kernel sums each token's top_k weighted
 //      outputs as on one GPU (ascending expert id, bf16 after each add).
@@ -202,7 +202,8 @@ inline void launch_qwen3_moe_ep(const bf16* x, const bf16* router_w, const bf16*
     with_moe_tiles(rows, local, [&](auto tiles) {
         using T = decltype(tiles);
         ep_tiles_kernel<T::BM><<<1, 1>>>(recv_counts, tile_expert, tile_row, tile_end, num_tiles, ranks, local, (int)cap);
-        int grid_tiles = (int)((rows + T::BM - 1) / T::BM) + ranks * local;
+        // At most ceil(rows / BM) full tiles plus one partial tile per non-empty segment (at most min(segments, rows)).
+        int grid_tiles = moe_max_tiles<T::BM>(rows, ranks * local);
         moe_gate_up_kernel<T::BM, T::BN, T::BK><<<dim3(grid_tiles, (inter + T::BN - 1) / T::BN), 1>>>(
             rx, gate_up_w, rh, tile_expert, tile_row, tile_end, num_tiles, inter, hidden);
         moe_down_kernel<T::BM, T::BN, T::BK><<<dim3(grid_tiles, (hidden + T::BN - 1) / T::BN), 1>>>(
